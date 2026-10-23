@@ -1,0 +1,55 @@
+# ─── Never include in Docker image ───────────────────────────────────────────
+
+# Environment files — secrets must never be baked into images
+.env
+.env.*
+!.env.example
+
+# Development dependencies
+node_modules/
+
+# Test infrastructure — not needed in production image
+tests/
+test-*.js
+*.test.js
+*.spec.js
+jest.config.js
+coverage/
+
+# Development tooling config
+.eslintrc*
+.prettierrc*
+nodemon.json
+
+# Git metadata
+.git/
+.gitignore
+.gitattributes
+
+# CI/CD
+.github/
+
+# Documentation
+docs/
+*.md
+!README.md
+
+# Logs (should use a volume or external log service in production)
+logs/
+*.log
+
+# OS generated
+.DS_Store
+Thumbs.db
+
+# Editor metadata
+.vscode/
+.idea/
+
+# Build artifacts
+dist/
+build/
+
+# Temporary files
+tmp/
+temp/

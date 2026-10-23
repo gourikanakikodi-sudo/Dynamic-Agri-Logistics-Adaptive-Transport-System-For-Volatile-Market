@@ -1,0 +1,67 @@
+'use strict';
+
+/**
+ * Jest Configuration — AgriMove Backend
+ *
+ * Test environment isolation:
+ *   - Uses .env.test for all test runs (not .env, never production)
+ *   - Tests run against mongodb://127.0.0.1:27017/agrimove_test
+ *   - Rate limiting is configured for high throughput in tests via .env.test
+ *   - BCRYPT_SALT_ROUNDS=4 in tests for speed (still uses real bcrypt)
+ *
+ * Test structure:
+ *   tests/
+ *   ├── unit/          → Service logic, validators, utilities (no HTTP, no DB)
+ *   ├── integration/   → API endpoints via Supertest + real MongoDB
+ *   ├── security/      → IDOR, auth bypass, injection attempts
+ *   ├── helpers/       → Reusable factories and auth helpers
+ *   └── setup/         → Global Jest setup/teardown
+ */
+
+module.exports = {
+  // Use Node.js environment (not jsdom — this is a backend project)
+  testEnvironment: 'node',
+
+  // Test file discovery — include all test files recursively
+  testMatch: [
+    '<rootDir>/tests/**/*.test.js',
+    '<rootDir>/tests/**/*.spec.js',
+  ],
+
+  // Global setup/teardown
+  globalSetup:    '<rootDir>/tests/setup/globalSetup.js',
+  globalTeardown: '<rootDir>/tests/setup/globalTeardown.js',
+  setupFilesAfterEnv: ['<rootDir>/tests/setup/jest.setup.js'],
+
+  // Timeout — 30s for integration tests that do DB operations + email/OTP flows
+  testTimeout: 30000,
+
+  // Coverage configuration
+  collectCoverageFrom: [
+    'src/**/*.js',
+    '!src/config/logger.js',   // Winston config — no unit test value
+    '!src/config/morgan.js',   // HTTP logger — tested via integration
+    '!src/**/*.constants.js',  // Constants — no logic to test
+  ],
+  coverageThreshold: {
+    global: {
+      branches:   60,
+      functions:  60,
+      lines:      60,
+      statements: 60,
+    },
+  },
+  coverageReporters: ['text', 'lcov', 'html'],
+
+  // Verbose output for CI clarity
+  verbose: true,
+
+  // Force exit after all tests complete (avoids hanging async operations)
+  forceExit: true,
+
+  // Detect open handles (useful for diagnosing test hangs)
+  detectOpenHandles: true,
+
+  // Module name mapping (if needed for path aliases)
+  // moduleNameMapper: {},
+};

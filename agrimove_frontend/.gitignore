@@ -1,0 +1,29 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.iml
+.idea/
+.vscode/
+
+# Windows / Linux / macOS ephemeral
+windows/flutter/ephemeral/
+linux/flutter/ephemeral/
+macos/Flutter/ephemeral/
+ios/Flutter/ephemeral/
+ios/Pods/
+ios/.symlinks/
+
+# Android / Keystores
+android/.gradle/
+android/app/debug/
+android/app/profile/
+android/app/release/
+*.keystore
+*.jks
+*.key
+
+# Secrets
+.env*
+
