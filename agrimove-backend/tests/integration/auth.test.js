@@ -5,37 +5,17 @@ const path    = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
 const app      = require('../../src/app');
-const mongoose = require('mongoose');
-// UserRepository replaces direct Mongoose User model for test setup helpers
 const UserRepo = require('../../src/db/repositories/user.repository');
-const { clearAllCollections } = require('../helpers/db.helper');
-const { validUserPayload }               = require('../helpers/fixtures');
+const { validUserPayload } = require('../helpers/fixtures');
 
-beforeAll(async () => {
-  if (mongoose.connection.readyState === 0) {
-    await mongoose.connect(process.env.MONGODB_URI);
-  }
-});
-
-beforeEach(async () => {
-  await clearAllCollections();
-});
-
-afterAll(async () => {
-  await clearAllCollections();
-  // Don't close MongoDB connection — let globalTeardown handle it
-});
+// jest.setup.js handles PG pool setup and table truncation between suites.
 
 // ── Helper: register + activate (used by several suites) ──────────────────────
 const registerAndActivate = async (payload) => {
   await request(app).post('/api/v1/auth/register').send(payload);
-  // Directly activate the PG user (mirrors old User.updateOne shortcut)
   const user = await UserRepo.findByEmail(payload.email);
   if (user) {
-    await UserRepo.updateById(user._id, {
-      is_email_verified: true,
-      status: 'ACTIVE',
-    });
+    await UserRepo.activateAccount(user.id);
   }
 };
 
@@ -97,8 +77,7 @@ describe('POST /api/v1/auth/register', () => {
   });
 
   it('rejects unknown fields (Zod strict)', async () => {
-    const payload = validUserPayload();
-    payload.isAdmin = true;
+    const payload = { ...validUserPayload(), isAdmin: true };
     const res = await request(app).post('/api/v1/auth/register').send(payload);
     if (res.status === 201) {
       expect(res.body.data.user.isAdmin).toBeUndefined();
@@ -166,7 +145,7 @@ describe('POST /api/v1/auth/login', () => {
     expect(res.body.message).toBe('Invalid email or password.');
   });
 
-  it('does not expose password in any error response', async () => {
+  it('does not expose password hash in any error response', async () => {
     const res = await request(app)
       .post('/api/v1/auth/login')
       .send({ email: testEmail, password: 'Wrong9' });
@@ -205,7 +184,7 @@ describe('GET /api/v1/auth/me', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 401 with expired token (fake past expiry)', async () => {
+  it('returns 401 with expired token', async () => {
     const jwt    = require('jsonwebtoken');
     const config = require('../../src/config/env');
     const expiredToken = jwt.sign(
@@ -213,7 +192,6 @@ describe('GET /api/v1/auth/me', () => {
       config.jwt.accessSecret,
       { expiresIn: '0s', issuer: 'agrimove-api', audience: 'agrimove-client' }
     );
-
     const res = await request(app)
       .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${expiredToken}`);
@@ -228,14 +206,13 @@ describe('GET /api/v1/auth/me', () => {
       email: payload.email, password: payload.password,
     });
     const token = loginRes.body.data.accessToken;
-
     const res = await request(app)
       .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${token}`);
 
     const body = JSON.stringify(res.body);
     expect(body).not.toMatch(/"password"/);
-    expect(body).not.toMatch(/"refreshTokens"/);
+    expect(body).not.toMatch(/"password_hash"/);
     expect(body).not.toMatch(/"emailVerificationOTP"/);
     expect(body).not.toMatch(/"passwordResetOTP"/);
   });
@@ -244,8 +221,7 @@ describe('GET /api/v1/auth/me', () => {
 // ─── REFRESH TOKEN ────────────────────────────────────────────────────────────
 
 describe('POST /api/v1/auth/refresh', () => {
-  let agent;
-  let email, password;
+  let agent, email, password;
 
   beforeEach(async () => {
     const payload = validUserPayload();

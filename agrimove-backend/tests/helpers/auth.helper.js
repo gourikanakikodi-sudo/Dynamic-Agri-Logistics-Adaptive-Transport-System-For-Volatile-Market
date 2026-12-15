@@ -1,30 +1,28 @@
 'use strict';
 
 /**
- * Authentication Helper — Test Utilities
+ * Authentication Helper — Test Utilities (PostgreSQL)
  *
  * Provides fast, reusable functions for creating test users and
- * obtaining JWT tokens within integration/security tests.
+ * obtaining JWT tokens within integration / security tests.
  *
  * Design principles:
- *   - Bypass email OTP flow for speed (set isEmailVerified directly)
- *   - Use real bcrypt (lower salt rounds from .env.test BCRYPT_SALT_ROUNDS=4)
+ *   - Bypass email OTP flow by directly activating the account in PostgreSQL
+ *   - Use real bcrypt (lower salt rounds via .env.test BCRYPT_SALT_ROUNDS=4)
  *   - Never hardcode credentials — always use unique timestamps for emails
  *   - Return both token and user object so tests can access both
  */
 
-const request = require('supertest');
-const mongoose = require('mongoose');
-const User = require('../../src/modules/users/user.model');
-const UserRepo = require('../../src/db/repositories/user.repository');
+const request  = require('supertest');
+const UserRepo     = require('../../src/db/repositories/user.repository');
 const ProviderRepo = require('../../src/db/repositories/provider.repository');
 
 /**
- * Creates a test user, marks them verified, and returns user + tokens.
+ * Creates a test user, marks them verified in PG, and returns user + tokens.
  *
  * @param {object} app         - Express app instance
  * @param {object} [overrides] - Fields to override defaults
- * @returns {Promise<{ user, accessToken, refreshToken }>}
+ * @returns {Promise<{ user, accessToken, refreshToken, credentials, cookie }>}
  */
 const createTestUser = async (app, overrides = {}) => {
   const ts = Date.now() + Math.random();
@@ -47,15 +45,11 @@ const createTestUser = async (app, overrides = {}) => {
     throw new Error(`createTestUser failed: ${JSON.stringify(registerRes.body)}`);
   }
 
-  // Directly activate the account (bypass email OTP for test speed) in both PG and Mongo
+  // Directly activate the account in PostgreSQL (bypass email OTP for speed)
   const pgUser = await UserRepo.findByEmail(payload.email);
   if (pgUser) {
     await UserRepo.activateAccount(pgUser.id);
   }
-  await User.updateOne(
-    { email: payload.email },
-    { $set: { isEmailVerified: true, status: 'ACTIVE' } }
-  );
 
   // Login to get tokens
   const loginRes = await request(app)
@@ -66,24 +60,19 @@ const createTestUser = async (app, overrides = {}) => {
     throw new Error(`createTestUser login failed: ${JSON.stringify(loginRes.body)}`);
   }
 
-  let user = await User.findOne({ email: payload.email })
-    .select('-password -refreshTokens -emailVerificationOTP -passwordResetOTP')
-    .lean();
-  if (!user && pgUser) {
-    user = await UserRepo.findByEmail(payload.email);
-  }
+  const user = await UserRepo.findByEmail(payload.email);
 
   // Extract refresh token from Set-Cookie header (HttpOnly cookie)
-  const cookies = loginRes.headers['set-cookie'] || [];
+  const cookies     = loginRes.headers['set-cookie'] || [];
   const refreshCookie = cookies.find((c) => c.startsWith('refreshToken=')) || '';
-  const refreshToken = refreshCookie.split(';')[0].replace('refreshToken=', '');
+  const refreshToken  = refreshCookie.split(';')[0].replace('refreshToken=', '');
 
   return {
     user,
     accessToken:  loginRes.body.data.accessToken,
     refreshToken,
     credentials:  payload,
-    cookie:       refreshCookie, // Full cookie string for supertest.set('Cookie', ...)
+    cookie:       refreshCookie,
   };
 };
 
@@ -96,15 +85,16 @@ const authHeader = (token) => `Bearer ${token}`;
 
 /**
  * Creates a test provider user + logistics provider profile.
- * Marks the provider as VERIFIED for tests that need it.
+ * Optionally marks the provider as VERIFIED for tests that need it.
  *
  * @param {object} app
- * @param {boolean} [verified=false] - Whether to mark the provider as VERIFIED
- * @returns {Promise<{ user, accessToken, provider }>}
+ * @param {object} [opts]
+ * @param {boolean} [opts.verified=false] - Whether to mark the provider as VERIFIED
+ * @returns {Promise<{ user, accessToken, provider, credentials }>}
  */
 const createTestProvider = async (app, { verified = false } = {}) => {
   const { user, accessToken, credentials } = await createTestUser(app, {
-    role: 'LOGISTICS_PROVIDER',
+    role:     'LOGISTICS_PROVIDER',
     fullName: 'Test Provider',
   });
 
@@ -112,7 +102,7 @@ const createTestProvider = async (app, { verified = false } = {}) => {
   const providerPayload = {
     providerType:  'FLEET_OPERATOR',
     companyName:   `Test Logistics ${ts}`,
-    ownerName:     user.fullName,
+    ownerName:     user.fullName || user.full_name,
     contactEmail:  credentials.email,
     contactPhone:  credentials.phone,
     serviceZones:  ['Pune'],
@@ -130,20 +120,14 @@ const createTestProvider = async (app, { verified = false } = {}) => {
   const provider = createRes.body.data.provider;
 
   if (verified) {
-    if (mongoose.isValidObjectId(provider._id)) {
-      const LogisticsProvider = require('../../src/modules/logistics/logisticsProvider.model');
-      await LogisticsProvider.updateOne(
-        { _id: provider._id },
-        { $set: { verificationStatus: 'VERIFIED', isActive: true } }
-      );
-    }
-    if (provider._id || provider.id) {
-      await ProviderRepo.updateById(provider._id || provider.id, {
+    const providerId = provider.id || provider._id;
+    if (providerId) {
+      await ProviderRepo.updateById(providerId, {
         verificationStatus: 'VERIFIED',
         isActive: true,
       });
     }
-    const updatedPg = await ProviderRepo.findById(provider._id || provider.id);
+    const updatedPg = providerId ? await ProviderRepo.findById(providerId) : null;
     return { user, accessToken, credentials, provider: updatedPg || provider };
   }
 

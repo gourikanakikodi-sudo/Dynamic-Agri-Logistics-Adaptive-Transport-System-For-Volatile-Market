@@ -16,9 +16,11 @@ Work through this list before every production deployment.
 
 ## Database
 
-- [ ] `MONGODB_URI` points to production Atlas cluster (not local MongoDB)
-- [ ] Database user has minimum required permissions (readWrite on `agrimove` only)
-- [ ] MongoDB Atlas IP allowlist is restricted to server IPs
+- [ ] `PG_HOST` / `PG_PASSWORD` / `PG_DATABASE` point to the production PostgreSQL instance
+- [ ] `PG_SSL=true` for cloud-hosted PostgreSQL
+- [ ] Database user has minimum required permissions (`CONNECT`, `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the `agrimove` schema)
+- [ ] Connection pool size (`PG_POOL_MAX`) tuned for expected concurrency
+- [ ] Automated backups enabled on the PostgreSQL instance
 - [ ] MongoDB Atlas monitoring and alerts are configured
 - [ ] `agrimove` database exists and is accessible
 

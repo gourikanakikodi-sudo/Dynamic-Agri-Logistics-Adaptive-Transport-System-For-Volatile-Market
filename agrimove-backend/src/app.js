@@ -35,10 +35,7 @@ const hpp = require('hpp');
 const requestId = require('./middlewares/requestId.middleware');
 const morganMiddleware = require('./config/morgan');
 const { globalLimiter } = require('./middlewares/rateLimiter.middleware');
-const {
-  mongoSanitizeMiddleware,
-  xssClean,
-} = require('./middlewares/sanitize.middleware');
+const { xssClean } = require('./middlewares/sanitize.middleware');
 
 const errorHandler = require('./middlewares/errorHandler.middleware');
 const apiRoutes = require('./routes/index');
@@ -237,8 +234,9 @@ app.use(
 app.use(cookieParser());
 
 // ─── 6. Input Sanitization ───────────────────────────────────────────────────
+// XSS sanitization for all string fields in req.body/query/params.
+// NoSQL injection middleware removed — parameterized pg queries are immune.
 
-app.use(mongoSanitizeMiddleware);
 app.use(xssClean);
 
 // ─── 7. HTTP Parameter Pollution Protection ───────────────────────────────────
@@ -296,41 +294,32 @@ app.get('/health', (_req, res) => {
 /**
  * GET /ready
  *
- * Readiness probe.
- *
- * Checks whether MongoDB is connected.
+ * Readiness probe — checks PostgreSQL connectivity with a lightweight query.
  *
  * Returns:
- *   200 → application ready
+ *   200 → application ready (PostgreSQL reachable)
  *   503 → application not ready
  */
 
-app.get('/ready', (_req, res) => {
-  const mongoose = require('mongoose');
-
-  // readyState:
-  // 0 = disconnected
-  // 1 = connected
-  // 2 = connecting
-  // 3 = disconnecting
-
-  const isDbConnected = mongoose.connection.readyState === 1;
-
-  if (isDbConnected) {
+app.get('/ready', async (_req, res) => {
+  const { pgPool } = require('./config/postgres');
+  try {
+    await pgPool.query('SELECT 1');
     return res.status(HTTP_STATUS.OK).json({
-      success: true,
-      status: 'ready',
-      database: 'connected',
+      success:   true,
+      status:    'ready',
+      database:  'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    return res.status(HTTP_STATUS.SERVICE_UNAVAILABLE).json({
+      success:   false,
+      status:    'not ready',
+      database:  'disconnected',
+      error:     err.message,
       timestamp: new Date().toISOString(),
     });
   }
-
-  return res.status(HTTP_STATUS.SERVICE_UNAVAILABLE).json({
-    success: false,
-    status: 'not ready',
-    database: 'disconnected',
-    timestamp: new Date().toISOString(),
-  });
 });
 
 // ─── 11. API Routes ───────────────────────────────────────────────────────────

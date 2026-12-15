@@ -9,7 +9,6 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 
 const {
@@ -20,7 +19,8 @@ const {
 } = require('../../src/utils/generateTokens');
 
 const fakeUser = {
-  _id:   new mongoose.Types.ObjectId(),
+  _id:   '00000000-0000-0000-0000-000000000001',
+  id:    '00000000-0000-0000-0000-000000000001',
   role:  'FARMER',
   email: 'farmer@test.com',
 };

@@ -6,30 +6,41 @@
 |---|---|
 | Jest | Test runner, assertions, mocking |
 | Supertest | HTTP integration testing against the Express app |
-| MongoDB (local) | Real database for integration/security tests |
+| PostgreSQL (`agrimove_test`) | Real database for integration/security tests |
 
 ## Test Structure
 
 ```
 tests/
 ├── unit/
-│   ├── vehicleModel.test.js   → Vehicle year validation, GeoJSON
+│   ├── vehicleModel.test.js   → Vehicle year / capacity validation (Zod)
 │   └── tokenUtils.test.js     → JWT generation, verification, rotation
 ├── integration/
 │   ├── auth.test.js           → Registration, login, OTP, refresh, logout
-│   └── health.test.js         → /health, /ready, requestId, security headers
+│   ├── health.test.js         → /health, /ready (PG), requestId, security headers
+│   ├── otp-bruteforce.test.js → OTP attempt limits and lockout (PG)
+│   └── socket.test.js         → Socket.IO JWT authentication (PG)
 ├── security/
 │   ├── idor.test.js           → Cross-provider IDOR, RBAC, unauthenticated access
-│   └── injection.test.js      → NoSQL injection, XSS, body size limits
+│   └── injection.test.js      → Injection attempts, XSS, body size limits
 ├── helpers/
 │   ├── auth.helper.js         → createTestUser(), createTestProvider(), authHeader()
-│   ├── db.helper.js           → clearAllCollections(), waitForConnection()
+│   ├── db.helper.js           → clearTables(), clearAllTables()
 │   └── fixtures.js            → Valid test payloads
 └── setup/
-    ├── globalSetup.js         → Runs once before all suites: load .env.test, verify DB name
-    ├── globalTeardown.js      → Runs once after all suites: drop test DB
-    └── jest.setup.js          → Runs before each test file: ensure DB connection
+    ├── globalSetup.js         → Runs once before all suites: load .env.test, verify PG DB name, run migrations
+    ├── globalTeardown.js      → Runs once after all suites: close PG pool
+    └── jest.setup.js          → Runs before/after each test file: truncate all tables
 ```
+
+## Prerequisites
+
+1. PostgreSQL running locally (or via Docker)
+2. Create the test database:
+   ```sql
+   CREATE DATABASE agrimove_test;
+   ```
+3. Copy `.env.test` and set `PG_PASSWORD` if your local Postgres requires one
 
 ## Running Tests
 
@@ -48,40 +59,29 @@ npm run test:cover
 
 ## Test Environment Isolation
 
-- Tests use `.env.test` — committed, safe placeholder values
-- Test database: `mongodb://127.0.0.1:27017/agrimove_test`
-- The global setup **refuses to connect** to any database whose name doesn't contain "test"
-- `BCRYPT_SALT_ROUNDS=4` in tests (real bcrypt, faster)
-- Rate limits are set high (1000/100) in `.env.test` so tests are not blocked
-- Never use `.env` (production config) during tests
+- Tests use `.env.test` — committed, safe placeholder values, **no real secrets**
+- Test database: `PG_DATABASE=agrimove_test` — the global setup **refuses to run** against any DB whose name doesn't contain "test"
+- `BCRYPT_SALT_ROUNDS=4` in tests (real bcrypt, just faster)
+- Rate limits set high (1000/100) in `.env.test` so tests are never blocked
+- **Never** let tests connect to the production `agrimove` database
+- Table data is wiped via `TRUNCATE ... RESTART IDENTITY CASCADE` in `jest.setup.js` after each suite
 
 ## Writing New Tests
 
 ### Integration Test Template
 
 ```js
-const request = require('supertest');
-const path = require('path');
+'use strict';
+
+const request  = require('supertest');
+const path     = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
-const app = require('../../src/app');
-const mongoose = require('mongoose');
-const { clearAllCollections } = require('../helpers/db.helper');
+const app      = require('../../src/app');
+const UserRepo = require('../../src/db/repositories/user.repository');
 
-beforeAll(async () => {
-  if (mongoose.connection.readyState === 0) {
-    await mongoose.connect(process.env.MONGODB_URI);
-  }
-});
-
-beforeEach(async () => {
-  await clearAllCollections(); // Start each test with clean DB
-});
-
-afterAll(async () => {
-  await clearAllCollections();
-  await mongoose.connection.close();
-});
+// jest.setup.js (via setupFilesAfterEnv) handles PG pool lifecycle
+// and table truncation — no manual beforeAll/afterAll needed.
 
 describe('My Feature', () => {
   it('does something', async () => {
@@ -118,10 +118,10 @@ Minimum coverage thresholds (from `jest.config.js`):
 | Lines | 60% |
 | Statements | 60% |
 
-Coverage targets will increase as the test suite grows through Sprint 5+.
+Coverage targets will increase as more phases are delivered.
 
 ## CI Integration
 
 Tests run automatically on every push and pull request via `.github/workflows/ci.yml`.
-The pipeline runs unit tests, integration tests, and security tests in separate jobs.
-A failing test blocks the merge.
+The pipeline spins up a PostgreSQL service, runs unit tests, integration tests, and
+security tests in separate jobs. A failing test blocks the merge.

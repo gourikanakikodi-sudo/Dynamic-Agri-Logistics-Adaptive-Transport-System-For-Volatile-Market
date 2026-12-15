@@ -20,7 +20,9 @@ const ApiError = require('../utils/ApiError');
 const logger = require('../config/logger');
 const config = require('../config/env');
 
-// ─── Mongoose error mappers ────────────────────────────────────────────────────
+// ─── Legacy error mappers (kept for defensive coverage) ─────────────────────
+// These were Mongoose-specific error types. Mongoose has been removed;
+// these branches are dead code but harmless to keep as a safety net.
 
 const handleValidationError = (err) => {
   const errors = Object.values(err.errors).map((e) => ({

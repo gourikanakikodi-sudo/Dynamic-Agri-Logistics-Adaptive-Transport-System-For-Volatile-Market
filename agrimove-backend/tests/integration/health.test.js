@@ -1,21 +1,12 @@
 'use strict';
 
 const request = require('supertest');
-const path = require('path');
+const path    = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
 const app = require('../../src/app');
-const mongoose = require('mongoose');
 
-beforeAll(async () => {
-  if (mongoose.connection.readyState === 0) {
-    await mongoose.connect(process.env.MONGODB_URI);
-  }
-});
-
-afterAll(async () => {
-  // Don't close connection — let globalTeardown handle it
-});
+// No DB setup needed here — jest.setup.js handles the PG pool lifecycle.
 
 describe('GET /health', () => {
   it('returns 200 with healthy status', async () => {
@@ -44,7 +35,7 @@ describe('GET /health', () => {
 });
 
 describe('GET /ready', () => {
-  it('returns 200 with ready status when DB is connected', async () => {
+  it('returns 200 with ready status when PostgreSQL is connected', async () => {
     const res = await request(app).get('/ready');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);

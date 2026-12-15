@@ -4,11 +4,9 @@
  * PostgreSQL Connection Pool
  *
  * Provides a shared pg.Pool instance for the entire application.
- * PostgreSQL is being introduced alongside MongoDB — both run simultaneously
- * during the migration phase. Business services still use MongoDB; this pool
- * is used only by the migration runner and new pg-based repositories.
+ * PostgreSQL is the sole database for AgriMove — MongoDB has been removed.
  *
- * Configuration: all values come from PG_* environment variables.
+ * Configuration: all values come from PG_* environment variables or DATABASE_URL.
  * The pool is lazy — it does not connect until the first query is executed.
  *
  * Usage:
@@ -16,7 +14,7 @@
  *   const result = await pgPool.query('SELECT NOW()');
  *
  * Pool lifecycle:
- *   Call connectPG() at server startup (optional check/log).
+ *   Call connectPG() at server startup (fails fast with retry if unreachable).
  *   Call disconnectPG() during graceful shutdown.
  */
 
@@ -77,31 +75,37 @@ pgPool.on('error', (err) => {
   logger.error('PostgreSQL pool idle client error', { error: err.message });
 });
 
-// ─── connectPG — startup verification ────────────────────────────────────────
+// ─── connectPG — startup verification with fail-fast retry ───────────────────
 /**
- * Verifies the pool can reach the database by running a lightweight query.
- * Called during server startup. Logs the result but does NOT crash the server
- * if PostgreSQL is unavailable — MongoDB is still the active database.
+ * Verifies the pool can reach the database.  Called during server startup.
+ * Retries up to MAX_RETRIES times with a fixed delay, then calls process.exit(1)
+ * so the container/process manager can restart cleanly.
  *
- * This behaviour is intentional during the migration phase:
- *   - MongoDB must be available     → server refuses to start (existing behaviour)
- *   - PostgreSQL must be available  → warning logged, server continues
+ * PostgreSQL is now the ONLY database — the server must not start without it.
  */
-const connectPG = async () => {
+const MAX_RETRIES    = 5;
+const RETRY_DELAY_MS = 5000;
+
+const connectPG = async (attempt = 1) => {
   let client;
   try {
     client = await pgPool.connect();
     const { rows } = await client.query(
-      "SELECT current_database() AS db, version() AS pg_version"
+      'SELECT current_database() AS db, version() AS pg_version'
     );
     const { db, pg_version } = rows[0];
     logger.info(`PostgreSQL connected: database="${db}" | ${pg_version.split(' ').slice(0, 2).join(' ')}`);
   } catch (err) {
-    logger.warn(
-      `PostgreSQL unavailable: ${err.message} — continuing with MongoDB only (migration phase)`
-    );
+    logger.error(`PostgreSQL connection attempt ${attempt} failed: ${err.message}`);
+    if (attempt >= MAX_RETRIES) {
+      logger.error('PostgreSQL: Maximum connection retries reached. Shutting down.');
+      process.exit(1);
+    }
+    logger.info(`PostgreSQL: Retrying in ${RETRY_DELAY_MS / 1000}s... (attempt ${attempt + 1}/${MAX_RETRIES})`);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    return connectPG(attempt + 1);
   } finally {
-    if (client) {client.release();}
+    if (client) { client.release(); }
   }
 };
 

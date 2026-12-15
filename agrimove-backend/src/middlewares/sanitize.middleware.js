@@ -3,38 +3,22 @@
 /**
  * Input Sanitization Middleware
  *
- * Two-layer sanitization applied to every request:
+ * XSS sanitization applied to every request body, query, and params.
+ * Uses the actively maintained 'xss' library to escape HTML special characters
+ * in all string fields before they reach route handlers.
  *
- *   1. mongoSanitize  → Strips $ and . from req.body, req.params, req.query
- *      Prevents NoSQL injection: { "email": { "$gt": "" } }
- *      Without this, an attacker can bypass authentication with operator injection.
+ * Example: a user submitting fullName = '<script>alert(1)</script>'
+ * will have it stored as '&lt;script&gt;alert(1)&lt;/script&gt;'.
  *
- *   2. xssClean       → Custom middleware using the 'xss' library
- *      Escapes HTML special characters in string fields.
- *      Prevents stored XSS: if user stores <script>alert(1)</script> in their name,
- *      it is escaped to &lt;script&gt; before being saved.
- *
- * Why not use the 'xss-clean' npm package?
- *   xss-clean is unmaintained (last update 2020). The 'xss' library is actively
- *   maintained and provides the same protection with a manual implementation.
- *
- * Note: Sanitization is the last line of defence.
- *   The primary defence is Zod schema validation (type enforcement + whitelisting).
- *   Sanitization handles any values that slip through unexpected paths.
+ * NoSQL injection protection (express-mongo-sanitize) has been removed:
+ *   - PostgreSQL uses parameterized queries exclusively, so $ and . in input
+ *     values pose no SQL injection risk.
+ *   - Zod validators at route boundaries provide additional type-safety.
+ *   - Keeping the mongo-sanitize middleware would strip valid field names
+ *     (e.g. JSON keys containing dots) from legitimate payloads.
  */
 
-const mongoSanitize = require('express-mongo-sanitize');
 const xss = require('xss');
-
-// ─── MongoDB injection protection ─────────────────────────────────────────────
-const mongoSanitizeMiddleware = mongoSanitize({
-  replaceWith: '_', // Replace prohibited characters with underscore instead of removing
-  onSanitize: ({ req, key }) => {
-    // Log sanitization events — these are potential attack attempts
-    const logger = require('../config/logger');
-    logger.warn(`[SECURITY] MongoDB injection attempt sanitized | IP: ${req.ip} | Field: ${key}`);
-  },
-});
 
 // ─── XSS protection ───────────────────────────────────────────────────────────
 
@@ -66,4 +50,4 @@ const xssClean = (req, _res, next) => {
   next();
 };
 
-module.exports = { mongoSanitizeMiddleware, xssClean };
+module.exports = { xssClean };

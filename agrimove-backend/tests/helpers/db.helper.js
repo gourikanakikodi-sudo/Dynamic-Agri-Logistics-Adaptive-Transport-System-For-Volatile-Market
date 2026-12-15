@@ -1,57 +1,63 @@
 'use strict';
 
 /**
- * Database Helper — Test Utilities
+ * Database Helper — Test Utilities (PostgreSQL)
  *
- * Provides fast, safe collection cleanup for integration tests.
- * Uses mongoose.connection.db directly — the connection is established
- * in jest.setup.js beforeAll and beforeEach simply waits for readyState.
+ * Provides fast, safe table cleanup for integration tests.
+ * Uses the shared pgPool from src/config/postgres.
  *
- * PostgreSQL cleanup is NOT performed here because the test process
- * cannot reliably obtain PG credentials (PG_PASSWORD lives only in
- * the application .env, which is not loaded by the test runner).
- * Auth tests use unique timestamps in email addresses (see fixtures.js)
- * so stale PG rows from prior runs do not cause duplicate-email conflicts.
+ * All helpers truncate rows with RESTART IDENTITY CASCADE so
+ * sequences reset and foreign keys don't block the wipe.
  */
 
-const mongoose = require('mongoose');
+const { pgPool } = require('../../src/config/postgres');
 
 /**
- * Wait until mongoose is connected (readyState === 1).
- * @param {number} maxWaitMs
+ * Truncate specific tables in a single statement.
+ * Table names are allowlisted below — never interpolated from user input.
+ *
+ * @param {...string} tableNames
  */
-const waitForConnection = async (maxWaitMs = 10000) => {
-  const start = Date.now();
-  while (mongoose.connection.readyState !== 1) {
-    if (Date.now() - start > maxWaitMs) {
-      throw new Error(`MongoDB connection timeout after ${maxWaitMs}ms`);
-    }
-    await new Promise((r) => setTimeout(r, 100));
+const clearTables = async (...tableNames) => {
+  if (!tableNames.length) { return; }
+
+  const allowed = new Set([
+    'users', 'logistics_providers', 'provider_documents',
+    'drivers', 'driver_locations', 'vehicles',
+    'crops', 'transport_requests', 'quotations',
+    'bookings', 'trips', 'tracking_events',
+    'invoices', 'audit_logs', 'reviews',
+    'pricing_config',
+  ]);
+
+  const invalid = tableNames.filter((t) => !allowed.has(t));
+  if (invalid.length) {
+    throw new Error(`clearTables: unknown table(s): ${invalid.join(', ')}`);
   }
+
+  await pgPool.query(
+    `TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`
+  );
 };
 
 /**
- * Delete all documents from the specified MongoDB collections.
- * @param {...string} names - Collection names to clear
+ * Clear all application tables used by integration / security suites.
+ * Truncates in dependency order (most-dependent first).
  */
-const clearCollections = async (...names) => {
-  await waitForConnection();
-  const db = mongoose.connection.db;
-  const ops = names.map((name) => db.collection(name).deleteMany({}));
-  await Promise.all(ops);
-};
-
-/**
- * Clear all Sprint 3/4 MongoDB collections used by integration suites.
- * PostgreSQL tables are NOT cleared here — see module doc comment above.
- */
-const clearAllCollections = () =>
-  clearCollections(
-    'users',
-    'logisticsproviders',
-    'drivers',
+const clearAllTables = () =>
+  clearTables(
+    'tracking_events',
+    'invoices',
+    'trips',
+    'bookings',
+    'quotations',
+    'transport_requests',
     'vehicles',
-    'auditlogs'
+    'drivers',
+    'provider_documents',
+    'logistics_providers',
+    'audit_logs',
+    'users'
   );
 
-module.exports = { clearCollections, clearAllCollections, waitForConnection };
+module.exports = { clearTables, clearAllTables };

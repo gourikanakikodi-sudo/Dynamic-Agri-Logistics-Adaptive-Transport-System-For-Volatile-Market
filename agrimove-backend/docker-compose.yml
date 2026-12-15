@@ -8,11 +8,11 @@ version: '3.9'
 #
 # Services:
 #   api      — AgriMove Node.js API server
-#   mongo    — MongoDB (for local development without Atlas)
+#   postgres — PostgreSQL 16 database
 #
 # Usage:
 #   docker compose up          # Start all services
-#   docker compose up api      # Start only the API (if using Atlas)
+#   docker compose up api      # Start only the API (if using an external DB)
 #   docker compose down        # Stop and remove containers
 #   docker compose down -v     # Stop and remove containers + volumes (DESTROYS DATA)
 #
@@ -35,57 +35,70 @@ services:
     environment:
       - NODE_ENV=${NODE_ENV:-development}
       - PORT=5000
-      # All sensitive values must come from .env — never hardcoded here
-      - MONGODB_URI=${MONGODB_URI}
+      # PostgreSQL — connect to the companion postgres service
+      - PG_HOST=postgres
+      - PG_PORT=5432
+      - PG_DATABASE=${PG_DATABASE:-agrimove}
+      - PG_USER=${PG_USER:-postgres}
+      - PG_PASSWORD=${PG_PASSWORD}
+      - PG_SSL=false
+      # Auth
       - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
       - JWT_ACCESS_EXPIRES_IN=${JWT_ACCESS_EXPIRES_IN:-15m}
       - JWT_REFRESH_EXPIRES_IN=${JWT_REFRESH_EXPIRES_IN:-7d}
       - BCRYPT_SALT_ROUNDS=${BCRYPT_SALT_ROUNDS:-12}
+      # App
       - CLIENT_URL=${CLIENT_URL:-http://localhost:5173}
       - ADDITIONAL_ORIGINS=${ADDITIONAL_ORIGINS:-}
+      # Cloudinary
       - CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}
       - CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}
       - CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET}
+      # Email
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_SECURE=${SMTP_SECURE:-false}
       - SMTP_USER=${SMTP_USER}
       - SMTP_PASS=${SMTP_PASS}
       - EMAIL_FROM=${EMAIL_FROM}
+      # Rate limiting
       - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-900000}
       - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-100}
       - AUTH_RATE_LIMIT_MAX=${AUTH_RATE_LIMIT_MAX:-10}
+      # OTP
       - OTP_EXPIRY_MINUTES=${OTP_EXPIRY_MINUTES:-10}
+      - OTP_MAX_ATTEMPTS=${OTP_MAX_ATTEMPTS:-5}
+      - OTP_LOCK_MINUTES=${OTP_LOCK_MINUTES:-15}
     volumes:
-      # Persist logs outside the container
       - agrimove-logs:/app/logs
     healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5000/ready', (r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5000/ready',(r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 40s
     depends_on:
-      mongo:
+      postgres:
         condition: service_healthy
     networks:
       - agrimove-network
 
-  # ─── MongoDB Service (local development only) ─────────────────────────────
-  mongo:
-    image: mongo:7.0-jammy
-    container_name: agrimove-mongo
+  # ─── PostgreSQL Service ───────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: agrimove-postgres
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "${PG_PORT:-5432}:5432"
     environment:
-      # Development only — use Atlas for staging/production
-      MONGO_INITDB_DATABASE: agrimove
+      POSTGRES_DB:       ${PG_DATABASE:-agrimove}
+      POSTGRES_USER:     ${PG_USER:-postgres}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
     volumes:
-      - agrimove-mongo-data:/data/db
+      - agrimove-pg-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-postgres} -d ${PG_DATABASE:-agrimove}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -95,7 +108,7 @@ services:
 
 # ─── Named Volumes ─────────────────────────────────────────────────────────────
 volumes:
-  agrimove-mongo-data:
+  agrimove-pg-data:
     driver: local
   agrimove-logs:
     driver: local

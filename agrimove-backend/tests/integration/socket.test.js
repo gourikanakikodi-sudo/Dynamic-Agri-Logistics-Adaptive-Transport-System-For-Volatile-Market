@@ -30,16 +30,14 @@ const jwt     = require('jsonwebtoken');
 const { io: ioClient } = require('socket.io-client');
 const { Server: SocketIOServer } = require('socket.io');
 const path    = require('path');
-const mongoose = require('mongoose');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
-const app             = require('../../src/app');
+const app              = require('../../src/app');
 const { initSocketIO } = require('../../src/config/socket');
-const UserRepo        = require('../../src/db/repositories/user.repository');
+const UserRepo         = require('../../src/db/repositories/user.repository');
 const { validUserPayload } = require('../helpers/fixtures');
-const request         = require('supertest');
-const config          = require('../../src/config/env');
-const { clearAllCollections } = require('../helpers/db.helper');
+const request          = require('supertest');
+const config           = require('../../src/config/env');
 
 // ─── Server lifecycle ─────────────────────────────────────────────────────────
 
@@ -51,11 +49,6 @@ let serverPort;
 const pgUserIds = [];
 
 beforeAll(async () => {
-  // Connect MongoDB (required by globalSetup pattern)
-  if (mongoose.connection.readyState === 0) {
-    await mongoose.connect(process.env.MONGODB_URI);
-  }
-
   // Create a real HTTP server on a random OS-assigned port
   httpServer = http.createServer(app);
 
@@ -83,9 +76,6 @@ afterAll(async () => {
   // Close Socket.IO and HTTP server
   await new Promise((resolve) => io.close(resolve));
   await new Promise((resolve) => httpServer.close(resolve));
-
-  // Clean MongoDB collections (same pattern as auth.test.js)
-  await clearAllCollections();
 });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

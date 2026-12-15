@@ -52,7 +52,12 @@ All values must be set. The server refuses to start if any required variable is 
 ```bash
 NODE_ENV=production
 PORT=5000
-MONGODB_URI=mongodb+srv://user:pass@cluster.mongodb.net/agrimove?retryWrites=true&w=majority
+PG_HOST=your-postgres-host
+PG_PORT=5432
+PG_DATABASE=agrimove
+PG_USER=your_pg_user
+PG_PASSWORD=your_pg_password
+PG_SSL=true
 CLIENT_URL=https://agrimove.in
 ADDITIONAL_ORIGINS=https://app.agrimove.in,https://admin.agrimove.in
 JWT_ACCESS_SECRET=<64+ char random string>

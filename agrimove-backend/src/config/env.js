@@ -13,12 +13,20 @@ dotenv.config();
 
 // ─── Required variables — app cannot start without these ──────────────────────
 const REQUIRED_VARS = [
-  'MONGODB_URI',
   'JWT_ACCESS_SECRET',
   'JWT_REFRESH_SECRET',
   'SMTP_USER',
   'SMTP_PASS',
 ];
+
+// PostgreSQL: at least one of DATABASE_URL or PG_HOST must be present
+const hasPgConfig =
+  process.env.DATABASE_URL || process.env.PG_HOST;
+if (!hasPgConfig) {
+  // eslint-disable-next-line no-console
+  console.error('[Config] FATAL: PostgreSQL not configured. Set PG_HOST (and PG_PASSWORD) or DATABASE_URL.');
+  process.exit(1);
+}
 
 const missing = REQUIRED_VARS.filter((key) => !process.env[key]);
 if (missing.length > 0) {
@@ -44,8 +52,6 @@ const config = {
     nodeEnv: process.env.NODE_ENV || 'development',
     port: parseInt(process.env.PORT, 10) || 5000,
     clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
-    // Additional CORS origins (comma-separated). Merged with CLIENT_URL automatically.
-    // Example: ADDITIONAL_ORIGINS=http://localhost:3000,https://staging.agrimove.in
     allowedOrigins: (process.env.ADDITIONAL_ORIGINS || '')
       .split(',')
       .map((o) => o.trim())
@@ -55,7 +61,8 @@ const config = {
   },
 
   db: {
-    uri: process.env.MONGODB_URI,
+    // Removed: MongoDB / Mongoose is no longer used.
+    // PostgreSQL connection is configured via PG_* env vars in src/config/postgres.js.
   },
 
   jwt: {
