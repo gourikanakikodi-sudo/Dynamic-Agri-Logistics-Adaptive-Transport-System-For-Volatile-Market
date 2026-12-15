@@ -103,7 +103,7 @@ serverReady
 
     const test = spawn(
       process.execPath,
-      ['verify-step-5d.js'],
+      [path.join(__dirname, 'verify-step-5d.js')],
       {
         cwd:  ROOT,
         env:  {

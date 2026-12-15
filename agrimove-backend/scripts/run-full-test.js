@@ -87,7 +87,7 @@ serverReady
     const outPath = path.join(ROOT, 'verify-output.txt');
     const outStream = fs.createWriteStream(outPath);
 
-    const test = spawn(process.execPath, ['verify-step-5d.js'], {
+    const test = spawn(process.execPath, [path.join(__dirname, 'verify-step-5d.js')], {
       cwd: ROOT,
       env: {
         ...process.env,

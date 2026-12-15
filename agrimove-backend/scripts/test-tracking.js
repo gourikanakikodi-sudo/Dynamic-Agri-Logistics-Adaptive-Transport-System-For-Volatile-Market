@@ -11,7 +11,7 @@
  */
 
 const http  = require('http');
-const { pgPool } = require('./src/config/postgres');
+const { pgPool } = require('../src/config/postgres');
 const BASE  = 'http://localhost:5000/api/v1';
 
 let passed  = 0;

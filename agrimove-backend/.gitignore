@@ -10,6 +10,9 @@ node_modules/
 logs/
 *.log
 npm-debug.log*
+server-test*.log
+full-test-run.log
+seed-test.log
 
 # OS
 .DS_Store
@@ -26,6 +29,7 @@ build/
 # Test outputs & reports
 verify-output.txt
 *-output.txt
+structure.txt
 
 # Local Backups
 backups/

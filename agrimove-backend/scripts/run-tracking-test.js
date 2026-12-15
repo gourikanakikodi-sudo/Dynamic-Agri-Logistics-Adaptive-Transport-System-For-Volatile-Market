@@ -54,7 +54,7 @@ serverReady
     console.log('[launcher] Server ready — running test-tracking.js\n');
     const test = spawn(
       process.execPath,
-      ['test-tracking.js'],
+      [path.join(__dirname, 'test-tracking.js')],
       { cwd: ROOT, env: { ...process.env, NODE_ENV: 'test' }, stdio: 'inherit' }
     );
     test.on('error', (err) => { console.error('[launcher]', err.message); cleanup(1); });

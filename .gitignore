@@ -151,7 +151,23 @@ __pycache__/
 .idea/
 ephemeral/
 
+# Flutter build artifacts
+**/build/
+**/.dart_tool/
+**/android/local.properties
+
 # Ignore environment files in all project folders
 **/.env
 **/.env.*
 !**/.env.example
+
+# Logs (project-wide)
+logs/
+*.log
+*-test*.log
+full-test-run.log
+seed-test.log
+verify-output.txt
+
+# Backup directories (project-wide)
+**/backups/

@@ -73,7 +73,7 @@ serverReady
 
     const test = spawn(
       process.execPath,
-      ['test-sprint4.js'],
+      [path.join(__dirname, 'test-sprint4.js')],
       {
         cwd:   ROOT,
         env:   { ...process.env, NODE_ENV: 'test' },

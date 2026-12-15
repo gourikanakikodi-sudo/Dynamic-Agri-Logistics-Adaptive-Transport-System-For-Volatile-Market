@@ -23,7 +23,7 @@ function retry(res, rej, elapsed) {
 new Promise((res, rej) => setTimeout(() => poll(res, rej), 300))
   .then(() => {
     console.log('[launcher] Server ready — running test-invoice-analytics.js\n');
-    const t = spawn(process.execPath, ['test-invoice-analytics.js'], {
+    const t = spawn(process.execPath, [path.join(__dirname, 'test-invoice-analytics.js')], {
       cwd: ROOT, env: { ...process.env, NODE_ENV: 'test' }, stdio: 'inherit',
     });
     t.on('exit', (code) => cleanup(code ?? 1));
