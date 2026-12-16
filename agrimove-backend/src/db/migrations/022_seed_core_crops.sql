@@ -29,7 +29,7 @@ INSERT INTO crops (
   ('Chana (Chickpea)', 'PULSE',     'LOW',      8760, FALSE, ARRAY['TRUCK']::vehicle_type[], 'Bengal gram / chickpea.', TRUE),
 
   -- Vegetables
-  ('Tomato',           'VEGETABLE', 'MEDIUM',     72, FALSE, ARRAY['TRUCK','TEMP']::vehicle_type[], 'Fresh tomatoes.', TRUE),
+  ('Tomato',           'VEGETABLE', 'MEDIUM',     72, FALSE, ARRAY['TRUCK','TEMPO']::vehicle_type[], 'Fresh tomatoes.', TRUE),
   ('Onion',            'VEGETABLE', 'LOW',        720, FALSE, ARRAY['TRUCK']::vehicle_type[], 'Red/white onions.', TRUE),
   ('Potato',           'VEGETABLE', 'LOW',       1440, FALSE, ARRAY['TRUCK']::vehicle_type[], 'Fresh potatoes.', TRUE),
   ('Cauliflower',      'VEGETABLE', 'HIGH',        48, FALSE, ARRAY['TRUCK']::vehicle_type[], 'Fresh cauliflower heads.', TRUE),
