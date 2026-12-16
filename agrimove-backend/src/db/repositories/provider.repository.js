@@ -4,9 +4,8 @@
  * ProviderRepository — PostgreSQL data-access layer for logistics_providers
  * and provider_documents.
  *
- * The Mongoose LogisticsProvider model stays intact for non-migrated modules
- * (vehicle, trip, tracking, booking, quotation, invoice, analytics, matching).
- * This repository is used only by logisticsProvider.service.js.
+ * Sole source of provider persistence across verification, quotation,
+ * booking and matching flows.
  */
 
 const { pgPool } = require('../../config/postgres');

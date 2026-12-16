@@ -160,6 +160,7 @@ ephemeral/
 **/.env
 **/.env.*
 !**/.env.example
+!**/.env.test
 
 # Logs (project-wide)
 logs/

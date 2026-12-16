@@ -3,15 +3,11 @@
 /**
  * DriverRepository — PostgreSQL data-access layer for drivers.
  *
- * The Mongoose Driver model stays intact for non-migrated modules
- * (vehicle, trip, tracking, booking, matching, analytics).
- * This repository is used only by driver.service.js.
+ * Sole source of driver persistence for driver CRUD, matching and trips.
  *
- * NOTE on currentLocation:
- *   Stored as (current_location_lng, current_location_lat, current_location_updated_at).
- *   The Socket.IO broadcast in updateLocation still queries Trip model (MongoDB)
- *   for the active trip — that cross-boundary query stays as-is since Trip is
- *   not yet migrated.
+ * GPS location lives in current_location_lng / current_location_lat /
+ * current_location_updated_at and feeds bulkGetVehicleLocations(), the
+ * matching engine's distance resolution, and live trip tracking.
  */
 
 const { pgPool } = require('../../config/postgres');
@@ -356,6 +352,92 @@ const incrementTotalTrips = async (id) => {
   );
 };
 
+/**
+ * Fetch the best available GPS location for each of a set of vehicles.
+ *
+ * Priority per vehicle:
+ *   1. The vehicle's assigned driver's last-known GPS (assigned_vehicle_id = vehicleId)
+ *   2. Any AVAILABLE driver belonging to the same provider who has a GPS fix
+ *
+ * Returns a Map<vehicleId, { lat, lng }> containing only entries where a
+ * real GPS fix was found.  Vehicles with no GPS are simply absent from the map
+ * (callers fall through to the provider-address fallback).
+ *
+ * Uses a single SQL query to avoid N+1 round-trips.
+ *
+ * @param {string[]} vehicleIds
+ * @param {string[]} providerIds  - same-index as vehicleIds
+ * @returns {Promise<Map<string, {lat: number, lng: number}>>}
+ */
+const bulkGetVehicleLocations = async (vehicleIds, providerIds) => {
+  if (!vehicleIds.length) { return new Map(); }
+
+  // Query 1: assigned-driver GPS (highest priority)
+  const { rows: assignedRows } = await pgPool.query(
+    `SELECT
+       v.id              AS vehicle_id,
+       d.current_location_lat AS lat,
+       d.current_location_lng AS lng
+     FROM drivers d
+     JOIN vehicles v ON v.assigned_driver_id = d.id
+     WHERE v.id = ANY($1::uuid[])
+       AND d.current_location_lat IS NOT NULL
+       AND d.current_location_lng IS NOT NULL
+       AND d.is_deleted = FALSE`,
+    [vehicleIds]
+  );
+
+  const locationMap = new Map(
+    assignedRows.map(r => [r.vehicle_id, { lat: parseFloat(r.lat), lng: parseFloat(r.lng) }])
+  );
+
+  // Query 2: for vehicles still missing, grab the nearest-updated AVAILABLE
+  //          driver for the same provider as a proxy location
+  const missingVehicleIds = vehicleIds.filter(id => !locationMap.has(id));
+  if (missingVehicleIds.length > 0) {
+    // Build a vehicleId → providerId lookup from the input arrays
+    const vehicleToProvider = new Map(
+      vehicleIds.map((vid, i) => [vid, providerIds[i]])
+    );
+
+    const missingProviderIds = [...new Set(
+      missingVehicleIds.map(vid => vehicleToProvider.get(vid)).filter(Boolean)
+    )];
+
+    if (missingProviderIds.length > 0) {
+      // For each provider, pick the most-recently-updated AVAILABLE driver with a GPS fix
+      const { rows: providerRows } = await pgPool.query(
+        `SELECT DISTINCT ON (provider_id)
+           provider_id,
+           current_location_lat AS lat,
+           current_location_lng AS lng
+         FROM drivers
+         WHERE provider_id = ANY($1::uuid[])
+           AND availability = 'AVAILABLE'
+           AND current_location_lat IS NOT NULL
+           AND current_location_lng IS NOT NULL
+           AND is_active  = TRUE
+           AND is_deleted = FALSE
+         ORDER BY provider_id, current_location_updated_at DESC NULLS LAST`,
+        [missingProviderIds]
+      );
+
+      const providerLocation = new Map(
+        providerRows.map(r => [r.provider_id, { lat: parseFloat(r.lat), lng: parseFloat(r.lng) }])
+      );
+
+      for (const vid of missingVehicleIds) {
+        const pid = vehicleToProvider.get(vid);
+        if (pid && providerLocation.has(pid)) {
+          locationMap.set(vid, providerLocation.get(pid));
+        }
+      }
+    }
+  }
+
+  return locationMap;
+};
+
 module.exports = {
   findById,
   findByUserId,
@@ -366,4 +448,5 @@ module.exports = {
   create,
   updateById,
   incrementTotalTrips,
+  bulkGetVehicleLocations,
 };

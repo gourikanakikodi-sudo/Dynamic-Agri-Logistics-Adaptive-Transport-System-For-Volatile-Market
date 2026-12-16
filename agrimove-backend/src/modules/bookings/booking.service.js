@@ -17,18 +17,32 @@ const {
 const { REQUEST_STATUS } = require('../../constants/requestStatus.constants');
 const { ADMIN_ROLES, ROLES } = require('../../constants/roles.constants');
 const logger = require('../../config/logger');
-const {
-  sendPushNotification,
-} = require('../notifications/notification.service');
+const { sendPushNotification } = require('../notifications/notification.service');
+const DynamicPricing = require('../../services/dynamicPricingService');
 
 // ─── createBooking ────────────────────────────────────────────────────────────
 
+/**
+ * Create a booking as a single atomic PostgreSQL transaction.
+ *
+ * All four mutations run inside one BEGIN/COMMIT block:
+ *   1. SELECT … FOR UPDATE locks the vehicle row (prevents concurrent reservations)
+ *   2. Conditional UPDATE flips vehicle status AVAILABLE → ASSIGNED
+ *   3. INSERT into bookings
+ *   4. UPDATE transport_requests status → BOOKED
+ *
+ * On any failure the transaction is rolled back, leaving the vehicle AVAILABLE
+ * and the request untouched.  The DB-level partial unique index on trips
+ * (migration 020) provides a second guard against one vehicle on two active trips.
+ */
 const createBooking = async (farmerId, data, actor) => {
   const {
     requestId,
     vehicleId,
     matchingMode = 'MULTIFACTOR',
   } = data;
+
+  // ── Pre-flight checks (outside transaction — read-only, no locks yet) ───────
 
   const [request, vehicle] = await Promise.all([
     TRRepo.findById(requestId),
@@ -45,11 +59,7 @@ const createBooking = async (farmerId, data, actor) => {
     );
   }
 
-  const acceptableStatuses = [
-    REQUEST_STATUS.OPEN,
-    REQUEST_STATUS.MATCHED,
-  ];
-
+  const acceptableStatuses = [REQUEST_STATUS.OPEN, REQUEST_STATUS.MATCHED];
   if (!acceptableStatuses.includes(request.status)) {
     throw new ApiError(
       HTTP_STATUS.UNPROCESSABLE_ENTITY,
@@ -61,103 +71,108 @@ const createBooking = async (farmerId, data, actor) => {
     typeof vehicle.providerId === 'object'
       ? (vehicle.providerId._id || vehicle.providerId.id)
       : vehicle.providerId;
-
   const providerId = String(rawProviderId);
 
   const provider = await ProviderRepo.findById(providerId);
   assertExists(provider, 'Logistics provider');
 
-  if (
-    provider.verificationStatus !== 'VERIFIED' ||
-    !provider.isActive
-  ) {
+  if (provider.verificationStatus !== 'VERIFIED' || !provider.isActive) {
     throw new ApiError(
       HTTP_STATUS.UNPROCESSABLE_ENTITY,
       'Selected provider is not currently verified or active.'
     );
   }
 
-  const { rows: reservedRows } = await pgPool.query(
-    `UPDATE vehicles
-     SET status = 'ASSIGNED', updated_at = NOW()
-     WHERE id = $1
-       AND status = 'AVAILABLE'
-       AND is_deleted = FALSE
-     RETURNING id`,
-    [vehicleId]
-  );
+  // ── Atomic transaction ───────────────────────────────────────────────────────
 
-  if (reservedRows.length === 0) {
-    throw new ApiError(
-      HTTP_STATUS.CONFLICT,
-      'Vehicle is no longer available. Please select another vehicle.'
-    );
-  }
-
-  const existing = await BookingRepo.existsByRequestId(requestId);
-
-  if (existing) {
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [vehicleId]
-    );
-
-    throw new ApiError(
-      HTTP_STATUS.CONFLICT,
-      'A booking already exists for this transport request.'
-    );
-  }
+  const client = await pgPool.connect();
+  let booking;
 
   try {
+    await client.query('BEGIN');
+
+    // 1. Lock the vehicle row and attempt reservation inside the transaction.
+    //    reserveForBooking does SELECT ... FOR UPDATE then conditional UPDATE.
+    //    Returns null if status ≠ AVAILABLE (another concurrent request won the race).
+    const reserved = await VehicleRepo.reserveForBooking(vehicleId, client);
+    if (!reserved) {
+      throw new ApiError(
+        HTTP_STATUS.CONFLICT,
+        'Vehicle is no longer available. Please select another vehicle.'
+      );
+    }
+
+    // 2. Guard against a duplicate booking for the same transport request.
+    //    Done inside the transaction so the check and insert are atomic.
+    const { rows: existRows } = await client.query(
+      'SELECT 1 FROM bookings WHERE request_id = $1 LIMIT 1',
+      [requestId]
+    );
+    if (existRows.length > 0) {
+      throw new ApiError(
+        HTTP_STATUS.CONFLICT,
+        'A booking already exists for this transport request.'
+      );
+    }
+
+    // 3. Insert the booking with its adaptive-pricing audit trail (Phase 5):
+    //    base rate-table cost, market multiplier, full breakdown JSON.
     const matchResult = (request.matchingResults || []).find(
-      (result) => String(result.vehicleId) === String(vehicleId)
+      (r) => String(r.vehicleId) === String(vehicleId)
+    );
+    const pricingCtx = await DynamicPricing.buildPricingContext(request);
+
+    booking = await BookingRepo.create(
+      {
+        requestId,
+        farmerId,
+        vehicleId,
+        providerId,
+        matchingScore:   matchResult?.overallScore   ?? null,
+        scoreBreakdown:  matchResult?.scoreBreakdown ?? {},
+        matchingMode,
+        estimatedCost:   matchResult?.estimatedCost ?? null,
+        basePrice:       matchResult?.estimatedCostBase ?? matchResult?.estimatedCost ?? null,
+        dynamicMultiplier: pricingCtx.totalMultiplier,
+        pricingBreakdown:  pricingCtx,
+        status:          BOOKING_STATUS.PENDING,
+      },
+      client  // pass the transaction client
     );
 
-    const booking = await BookingRepo.create({
+    // 4. Mark the transport request as BOOKED.
+    await TRRepo.updateById(
       requestId,
-      farmerId,
+      { status: REQUEST_STATUS.BOOKED, bookingId: booking._id },
+      client  // same transaction
+    );
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // ── Post-commit side-effects (audit log — non-critical) ──────────────────────
+
+  AuditLog.log({
+    eventType:   AUDIT_EVENTS.BOOKING_CONFIRMED,
+    actorId:     actor._id,
+    actorRole:   actor.role,
+    targetId:    booking._id,
+    targetModel: 'Booking',
+    description: `Booking created by ${actor.email} for request ${requestId} with vehicle ${vehicle.registrationNumber}`,
+    metadata: {
       vehicleId,
       providerId,
-      matchingScore: matchResult?.overallScore ?? null,
-      scoreBreakdown: matchResult?.scoreBreakdown ?? {},
       matchingMode,
-      estimatedCost: matchResult?.estimatedCost ?? null,
-      status: BOOKING_STATUS.PENDING,
-    });
+    },
+    ipAddress: actor._ipAddress,
+  });
 
-    await TRRepo.updateById(requestId, {
-      status: REQUEST_STATUS.BOOKED,
-      bookingId: booking._id,
-    });
-
-    AuditLog.log({
-      eventType: AUDIT_EVENTS.BOOKING_CONFIRMED,
-      actorId: actor._id,
-      actorRole: actor.role,
-      targetId: booking._id,
-      targetModel: 'Booking',
-      description: `Booking created by ${actor.email} for request ${requestId} with vehicle ${vehicle.registrationNumber}`,
-      metadata: {
-        vehicleId,
-        providerId: String(providerId),
-        matchingMode,
-      },
-      ipAddress: actor._ipAddress,
-    });
-
-    return booking;
-  } catch (err) {
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [vehicleId]
-    );
-
-    throw err;
-  }
+  return booking;
 };
 
 // ─── updateBookingStatus ──────────────────────────────────────────────────────
@@ -244,12 +259,7 @@ const updateBookingStatus = async (
     updateFields.rejectedAt = new Date();
     updateFields.rejectionReason = reason || '';
 
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [booking.vehicleId]
-    );
+    await VehicleRepo.releaseFromBooking(booking.vehicleId);
 
     await TRRepo.updateById(booking.requestId, {
       status: REQUEST_STATUS.OPEN,
@@ -261,12 +271,7 @@ const updateBookingStatus = async (
     updateFields.cancelledAt = new Date();
     updateFields.cancellationReason = reason || '';
 
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [booking.vehicleId]
-    );
+    await VehicleRepo.releaseFromBooking(booking.vehicleId);
 
     await TRRepo.updateById(booking.requestId, {
       status: REQUEST_STATUS.OPEN,

@@ -17,12 +17,14 @@ const { ADMIN_ROLES } = require('../../constants/roles.constants');
 
 const COLS = `
   id, transport_request_id, provider_id, proposed_price,
+  base_price, dynamic_multiplier, pricing_breakdown,
   estimated_pickup_date, estimated_delivery_date, notes, status,
   created_at, updated_at
 `;
 
 const JOINED_COLS = `
   q.id, q.transport_request_id, q.provider_id, q.proposed_price,
+  q.base_price, q.dynamic_multiplier, q.pricing_breakdown,
   q.estimated_pickup_date, q.estimated_delivery_date, q.notes, q.status,
   q.created_at, q.updated_at,
   tr.id AS tr_id, tr.requester_id AS tr_requester_id, tr.crop_name AS tr_crop_name,
@@ -87,6 +89,9 @@ const rowToQuotation = (row) => {
     transportRequestId: tr,
     providerId: lp,
     proposedPrice: parseFloat(row.proposed_price),
+    basePrice: (row.base_price !== null && row.base_price !== undefined) ? parseFloat(row.base_price) : null,
+    dynamicMultiplier: (row.dynamic_multiplier !== null && row.dynamic_multiplier !== undefined) ? parseFloat(row.dynamic_multiplier) : null,
+    pricingBreakdown: row.pricing_breakdown || null,
     estimatedPickupDate: row.estimated_pickup_date,
     estimatedDeliveryDate: row.estimated_delivery_date,
     notes: row.notes || '',
@@ -182,13 +187,17 @@ const create = async (data, client = pgPool) => {
   const { rows } = await client.query(
     `INSERT INTO quotations (
        transport_request_id, provider_id, proposed_price,
+       base_price, dynamic_multiplier, pricing_breakdown,
        estimated_pickup_date, estimated_delivery_date, notes, status
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
      RETURNING ${COLS}`,
     [
       data.transportRequestId,
       data.providerId,
       data.proposedPrice,
+      data.basePrice ?? null,
+      data.dynamicMultiplier ?? null,
+      JSON.stringify(data.pricingBreakdown ?? {}),
       data.estimatedPickupDate ? new Date(data.estimatedPickupDate) : null,
       data.estimatedDeliveryDate ? new Date(data.estimatedDeliveryDate) : null,
       data.notes || '',
@@ -363,14 +372,24 @@ const acceptQuotationTx = async (quotationId, actorUserId, actorRole) => {
         `provider_id = $2`,
         `agreed_cost = $3`,
         `estimated_cost = $3`,
+        `base_price = $4`,
+        `dynamic_multiplier = $5`,
+        `pricing_breakdown = $6::jsonb`,
         `status = 'CONFIRMED'`,
         `confirmed_at = NOW()`,
         `matching_mode = 'MANUAL'`,
         `updated_at = NOW()`,
       ];
-      const updateParams = [bookingId, qRow.provider_id, qRow.proposed_price];
+      const updateParams = [
+        bookingId,
+        qRow.provider_id,
+        qRow.proposed_price,
+        qRow.base_price ?? null,
+        qRow.dynamic_multiplier ?? null,
+        JSON.stringify(qRow.pricing_breakdown ?? {}),
+      ];
       if (vehicleId) {
-        updateSets.push(`vehicle_id = $4`);
+        updateSets.push(`vehicle_id = $7`);
         updateParams.push(vehicleId);
       }
       await client.query(
@@ -381,8 +400,9 @@ const acceptQuotationTx = async (quotationId, actorUserId, actorRole) => {
       const { rows: newBookingRows } = await client.query(
         `INSERT INTO bookings (
            request_id, farmer_id, vehicle_id, provider_id,
-           agreed_cost, estimated_cost, status, matching_mode, confirmed_at
-         ) VALUES ($1, $2, $3, $4, $5, $5, 'CONFIRMED', 'MANUAL', NOW())
+           agreed_cost, estimated_cost, status, matching_mode, confirmed_at,
+           base_price, dynamic_multiplier, pricing_breakdown
+         ) VALUES ($1, $2, $3, $4, $5, $5, 'CONFIRMED', 'MANUAL', NOW(), $6, $7, $8::jsonb)
          RETURNING id`,
         [
           trRow.id,
@@ -390,6 +410,9 @@ const acceptQuotationTx = async (quotationId, actorUserId, actorRole) => {
           vehicleId,
           qRow.provider_id,
           qRow.proposed_price,
+          qRow.base_price ?? null,
+          qRow.dynamic_multiplier ?? null,
+          JSON.stringify(qRow.pricing_breakdown ?? {}),
         ]
       );
       bookingId = newBookingRows[0].id;

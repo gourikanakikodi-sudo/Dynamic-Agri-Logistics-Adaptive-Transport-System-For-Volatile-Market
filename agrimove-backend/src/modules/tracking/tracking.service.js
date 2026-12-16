@@ -249,8 +249,9 @@ const createTrackingEvent = async (data, actor, io) => {
   if (data.location?.latitude !== null && data.location?.latitude !== undefined && data.location?.longitude !== null && data.location?.longitude !== undefined && trip.requestId) {
     try {
       const tr = await TRRepo.findById(str(trip.requestId));
-      if (tr?.destinationLocation?.coordinates?.length === 2) {
-        const [destLng, destLat] = tr.destinationLocation.coordinates;
+      // TRRepo maps destination columns onto `destination` (Phase 2 mapper)
+      if (tr?.destination?.coordinates?.length === 2) {
+        const [destLng, destLat] = tr.destination.coordinates;
         const remainingKm = haversineKm(data.location.latitude, data.location.longitude, destLat, destLng);
         if (remainingKm <= 5 && data.eventType === 'IN_TRANSIT' && io) {
           io.to(`user:${str(trip.farmerId)}`).emit('tracking:near_destination', {

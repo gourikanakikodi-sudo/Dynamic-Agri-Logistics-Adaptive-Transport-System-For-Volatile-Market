@@ -4,11 +4,11 @@
  * Driver Service — PostgreSQL implementation (Step 5D)
  *
  * All Mongoose Driver + LogisticsProvider model calls replaced with repositories.
- * The Mongoose models are NOT imported here for driver/provider operations.
+ * Driver Service — PostgreSQL implementation.
  *
- * IMPORTANT: updateLocation() still queries the MongoDB Trip model to find the
- * active trip for Socket.IO broadcasting — Trip is NOT yet migrated and remains
- * on MongoDB. That cross-boundary query is marked clearly below.
+ * All driver and provider data access goes through the pg repositories.
+ * updateLocation() persists GPS to the drivers table and broadcasts to the
+ * trip's stakeholders by querying trips directly in PostgreSQL.
  */
 
 const DriverRepo   = require('../../db/repositories/driver.repository');

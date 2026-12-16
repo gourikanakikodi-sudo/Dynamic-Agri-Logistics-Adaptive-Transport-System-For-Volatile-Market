@@ -29,12 +29,21 @@ const { verifyToken } = require('../utils/generateTokens');
 const UserRepo = require('../db/repositories/user.repository');
 const logger = require('./logger');
 
+// ─── Server instance registry ────────────────────────────────────────────────
+// initSocketIO stores the bound server; getIO() lets services emit to user
+// rooms without threading the io instance through every request.
+let ioInstance = null;
+
+/** Returns the initialised Socket.IO server, or null before startup. */
+const getIO = () => ioInstance;
+
 /**
  * Initialise Socket.IO with authentication middleware and connection handlers.
  *
  * @param {import('socket.io').Server} io
  */
 const initSocketIO = (io) => {
+  ioInstance = io;
 
   // ─── Authentication Middleware ─────────────────────────────────────────────
   // Runs on every new connection BEFORE the 'connection' event fires.
@@ -148,4 +157,4 @@ const initSocketIO = (io) => {
   });
 };
 
-module.exports = { initSocketIO };
+module.exports = { initSocketIO, getIO };

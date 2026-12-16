@@ -4,9 +4,10 @@
  * VehicleRepository — PostgreSQL data-access layer for vehicles,
  * vehicle_photos, and vehicle_documents.
  *
- * The Mongoose Vehicle model stays intact for non-migrated modules:
- *   trip.service, booking.service, matching.service, analytics.service.
- * This repository is used only by vehicle.service.js (Step 5E).
+ * Sole source of vehicle persistence: matching, booking, disruption
+ * reassignment and the vehicle CRUD flows all read/write through here.
+ * Also owns transactional vehicle reservation helpers used by booking
+ * creation (reserveForBooking / releaseFromBooking).
  */
 
 const { pgPool } = require('../../config/postgres');
@@ -74,6 +75,15 @@ const rowToVehicle = (row, provRow, driverRow, photoRows, docRows) => {
       id:           provRow.id,
       companyName:  provRow.company_name,
       contactPhone: provRow.contact_phone,
+      // Fields consumed by the matching engine (Phase 4 — real inputs)
+      addressCity:        provRow.address_city || '',
+      verificationStatus: provRow.verification_status,
+      isActive:           provRow.is_active,
+      rating: {
+        average: parseFloat(provRow.rating_average) || 0,
+        count:   provRow.rating_count || 0,
+      },
+      totalTrips: provRow.total_trips || 0,
     };
   }
 
@@ -110,7 +120,10 @@ const getDocs = async (vehicleId) => {
 const getProviderRow = async (providerId) => {
   if (!providerId) {return null;}
   const { rows } = await pgPool.query(
-    'SELECT id, company_name, contact_phone FROM logistics_providers WHERE id = $1 LIMIT 1',
+    `SELECT id, company_name, contact_phone,
+            address_city, verification_status, is_active,
+            rating_average, rating_count, total_trips
+     FROM logistics_providers WHERE id = $1 LIMIT 1`,
     [providerId]
   );
   return rows[0] || null;
@@ -339,6 +352,71 @@ const deleteDocument = async (vehicleId, documentId) => {
   return { deletedDoc: docRows[0], vehicle };
 };
 
+// ─── Transaction-aware helpers ────────────────────────────────────────────────
+
+/**
+ * Atomically reserve a vehicle for a booking inside a pg transaction.
+ *
+ * Uses SELECT ... FOR UPDATE to lock the vehicle row, then conditionally
+ * flips its status from AVAILABLE → ASSIGNED.
+ *
+ * Returns the locked row if the vehicle was available and successfully
+ * reserved, or null if it was already taken by another concurrent request.
+ *
+ * MUST be called with an active pg client (from pool.connect()) that has
+ * already issued BEGIN. The caller is responsible for COMMIT / ROLLBACK.
+ *
+ * @param {string}     vehicleId
+ * @param {pg.Client}  client    - Active transactional pg client
+ * @returns {object|null}        - Reserved vehicle row, or null if unavailable
+ */
+const reserveForBooking = async (vehicleId, client) => {
+  const db = client || pgPool;
+
+  // Lock the row to prevent concurrent reservations
+  const { rows: locked } = await db.query(
+    `SELECT id, status
+       FROM vehicles
+      WHERE id = $1
+        AND is_deleted = FALSE
+      FOR UPDATE`,
+    [vehicleId]
+  );
+
+  if (!locked[0]) { return null; } // vehicle not found
+
+  if (locked[0].status !== 'AVAILABLE') { return null; } // already taken
+
+  // Status confirmed AVAILABLE under lock — flip it
+  const { rows: updated } = await db.query(
+    `UPDATE vehicles
+        SET status     = 'ASSIGNED',
+            updated_at = NOW()
+      WHERE id = $1
+   RETURNING id, status`,
+    [vehicleId]
+  );
+
+  return updated[0] || null;
+};
+
+/**
+ * Release a vehicle back to AVAILABLE inside (or outside) a transaction.
+ *
+ * @param {string}          vehicleId
+ * @param {pg.Client|null}  client  - Optional transactional client
+ */
+const releaseFromBooking = async (vehicleId, client) => {
+  const db = client || pgPool;
+  await db.query(
+    `UPDATE vehicles
+        SET status     = 'AVAILABLE',
+            updated_at = NOW()
+      WHERE id = $1`,
+    [vehicleId]
+  );
+};
+
 module.exports = {
   findById,
   existsByRegistration,
@@ -350,4 +428,6 @@ module.exports = {
   countDocuments,
   addDocument,
   deleteDocument,
+  reserveForBooking,
+  releaseFromBooking,
 };

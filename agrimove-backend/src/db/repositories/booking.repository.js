@@ -3,7 +3,8 @@
 /**
  * BookingRepository — PostgreSQL data-access for bookings.
  *
- * MongoDB Booking model stays intact for analytics.service (not yet migrated).
+ * Supports transactional booking creation (optional pg client parameter)
+ * and persists the adaptive-pricing audit columns alongside cost fields.
  */
 
 const { pgPool } = require('../../config/postgres');
@@ -14,6 +15,7 @@ const COLS = `
   id, request_id, farmer_id, vehicle_id, provider_id,
   matching_score, score_breakdown, matching_mode,
   estimated_cost, agreed_cost,
+  base_price, dynamic_multiplier, pricing_breakdown,
   status,
   confirmed_at, rejected_at, cancelled_at, completed_at,
   rejection_reason, cancellation_reason,
@@ -38,6 +40,9 @@ const rowToBooking = (row, requestRow, vehicleRow, providerRow, farmerRow) => {
     matchingMode:     row.matching_mode,
     estimatedCost:    (row.estimated_cost !== null && row.estimated_cost !== undefined) ? parseFloat(row.estimated_cost) : null,
     agreedCost:       (row.agreed_cost !== null && row.agreed_cost !== undefined) ? parseFloat(row.agreed_cost) : null,
+    basePrice:        (row.base_price !== null && row.base_price !== undefined) ? parseFloat(row.base_price) : null,
+    dynamicMultiplier: (row.dynamic_multiplier !== null && row.dynamic_multiplier !== undefined) ? parseFloat(row.dynamic_multiplier) : null,
+    pricingBreakdown: row.pricing_breakdown || null,
     status:           row.status,
     confirmedAt:      row.confirmed_at,
     rejectedAt:       row.rejected_at,
@@ -225,22 +230,31 @@ const list = async ({
 
 // ─── Create ───────────────────────────────────────────────────────────────────
 
+/**
+ * @param {object}          data
+ * @param {pg.Client|null}  [client]  Optional transactional pg client
+ */
 const create = async ({
   requestId, farmerId, vehicleId, providerId,
   matchingScore, scoreBreakdown = {}, matchingMode = 'MULTIFACTOR',
   estimatedCost, status = 'PENDING',
-}) => {
-  const { rows } = await pgPool.query(
+  basePrice = null, dynamicMultiplier = null, pricingBreakdown = null,
+}, client) => {
+  const db = client || pgPool;
+  const { rows } = await db.query(
     `INSERT INTO bookings (
        request_id, farmer_id, vehicle_id, provider_id,
        matching_score, score_breakdown, matching_mode,
-       estimated_cost, status
-     ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+       estimated_cost, status,
+       base_price, dynamic_multiplier, pricing_breakdown
+     ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12::jsonb)
      RETURNING ${COLS}`,
     [
       requestId, farmerId, vehicleId, providerId,
       matchingScore ?? null, JSON.stringify(scoreBreakdown), matchingMode,
       estimatedCost ?? null, status,
+      basePrice ?? null, dynamicMultiplier ?? null,
+      JSON.stringify(pricingBreakdown ?? {}),
     ]
   );
   return rowToBooking(rows[0], null, null, null, null);
@@ -248,7 +262,14 @@ const create = async ({
 
 // ─── Update ───────────────────────────────────────────────────────────────────
 
-const updateById = async (id, fields) => {
+/**
+ * @param {string}          id
+ * @param {object}          fields
+ * @param {pg.Client|null}  [client]  Optional transactional pg client
+ */
+const updateById = async (id, fields, client) => {
+  const db = client || pgPool;
+
   const colMap = {
     status:             'status',
     confirmedAt:        'confirmed_at',
@@ -259,6 +280,9 @@ const updateById = async (id, fields) => {
     cancellationReason: 'cancellation_reason',
     tripId:             'trip_id',
     agreedCost:         'agreed_cost',
+    basePrice:          'base_price',
+    dynamicMultiplier:  'dynamic_multiplier',
+    pricingBreakdown:   'pricing_breakdown',
   };
 
   const setClauses = [];
@@ -267,13 +291,18 @@ const updateById = async (id, fields) => {
 
   for (const [k, v] of Object.entries(fields)) {
     const col = colMap[k] || k;
-    setClauses.push(`${col} = $${pi++}`);
-    values.push(v);
+    // JSONB columns need an explicit cast
+    if (k === 'pricingBreakdown' || k === 'scoreBreakdown') {
+      setClauses.push(`${colMap[k] || (k === 'scoreBreakdown' ? 'score_breakdown' : col)} = $${pi++}::jsonb`);
+    } else {
+      setClauses.push(`${col} = $${pi++}`);
+    }
+    values.push(k === 'pricingBreakdown' || k === 'scoreBreakdown' ? JSON.stringify(v ?? {}) : v);
   }
 
-  if (setClauses.length === 0) {return findById(id);}
+  if (setClauses.length === 0) { return findById(id); }
 
-  const { rows } = await pgPool.query(
+  const { rows } = await db.query(
     `UPDATE bookings SET ${setClauses.join(', ')}, updated_at = NOW()
      WHERE id = $1 RETURNING ${COLS}`,
     values

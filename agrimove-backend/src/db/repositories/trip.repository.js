@@ -3,8 +3,8 @@
 /**
  * TripRepository — PostgreSQL data-access for trips.
  *
- * MongoDB Trip model stays intact for:
- *   tracking.service, analytics.service (not yet migrated).
+ * Sole source of trip persistence for trip lifecycle, tracking and the
+ * disruption reassignment service.
  */
 
 const { pgPool } = require('../../config/postgres');
@@ -171,6 +171,25 @@ const existsByBookingId = async (bookingId) => {
   return rows.length > 0;
 };
 
+/**
+ * All non-terminal trips currently using a given vehicle.
+ * Used by the disruption service to trigger reassignment when a vehicle
+ * goes unavailable (maintenance / breakdown / deactivation).
+ *
+ * @param {string} vehicleId
+ * @param {pg.Client|null} [client]
+ */
+const findActiveByVehicleId = async (vehicleId, client) => {
+  const db = client || pgPool;
+  const { rows } = await db.query(
+    `SELECT ${COLS} FROM trips
+     WHERE vehicle_id = $1
+       AND status NOT IN ('DELIVERED', 'CANCELLED')`,
+    [vehicleId]
+  );
+  return rows.map((row) => rowToTrip(row, null, null, null, null));
+};
+
 /** Paginated list with role-scoped filters. */
 const list = async ({
   page = 1, limit = 10, sort = 'created_at', order = 'desc',
@@ -268,7 +287,14 @@ const create = async ({
 
 // ─── Update ───────────────────────────────────────────────────────────────────
 
-const updateById = async (id, fields) => {
+/**
+ * @param {string}          id
+ * @param {object}          fields
+ * @param {pg.Client|null}  [client]  Optional transactional pg client
+ */
+const updateById = async (id, fields, client) => {
+  const db = client || pgPool;
+
   const colMap = {
     status:                    'status',
     acceptedAt:                'accepted_at',
@@ -283,6 +309,9 @@ const updateById = async (id, fields) => {
     deliveryConfirmationNotes: 'delivery_confirmation_notes',
     deliveryProofUrl:          'delivery_proof_url',
     deliveryIsConfirmed:       'delivery_is_confirmed',
+    vehicleId:                 'vehicle_id',
+    driverId:                  'driver_id',
+    providerId:                'provider_id',
   };
 
   const setClauses = [];
@@ -297,7 +326,7 @@ const updateById = async (id, fields) => {
 
   if (setClauses.length === 0) {return findById(id);}
 
-  const { rows } = await pgPool.query(
+  const { rows } = await db.query(
     `UPDATE trips SET ${setClauses.join(', ')}, updated_at = NOW()
      WHERE id = $1 RETURNING ${COLS}`,
     values
@@ -308,6 +337,7 @@ const updateById = async (id, fields) => {
 module.exports = {
   findById,
   existsByBookingId,
+  findActiveByVehicleId,
   list,
   create,
   updateById,

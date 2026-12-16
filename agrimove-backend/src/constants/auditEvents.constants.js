@@ -84,6 +84,15 @@ const AUDIT_EVENTS = Object.freeze({
 
   // ── Admin ────────────────────────────────────────────────────────────────────
   ADMIN_ACTION:                 'ADMIN_ACTION',
+
+  // ── Adaptive pricing (Phase 5) ───────────────────────────────────────────────
+  PRICING_RULES_UPDATED:        'PRICING_RULES_UPDATED',
+  FUEL_INDEX_UPDATED:           'FUEL_INDEX_UPDATED',
+
+  // ── Adaptive re-matching (Phase 6) ──────────────────────────────────────────
+  TRIP_DISRUPTION_REPORTED:     'TRIP_DISRUPTION_REPORTED',
+  TRIP_REASSIGNED:              'TRIP_REASSIGNED',
+  TRIP_REASSIGNMENT_FAILED:     'TRIP_REASSIGNMENT_FAILED',
 });
 
 const ALL_AUDIT_EVENTS = Object.freeze(Object.values(AUDIT_EVENTS));
