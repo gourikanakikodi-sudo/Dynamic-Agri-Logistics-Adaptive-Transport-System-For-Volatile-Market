@@ -30,6 +30,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 const app      = require('../../src/app');
 const { pgPool } = require('../../src/config/postgres');
 const UserRepo     = require('../../src/db/repositories/user.repository');
+const { ensureCrop } = require('../helpers/crop.helper');
 
 const ts = Date.now().toString().slice(-8);
 let seq = 0;
@@ -106,21 +107,26 @@ describe('Tracking flow against PostgreSQL', () => {
       [prov.id, `TRK${ts}${++seq}`, driverRowId]
     );
 
+    // Crop row first — transport_requests.crop_id is NOT NULL
+    const cropId = await ensureCrop({
+      name: 'Tomato', category: 'VEGETABLE', perishability: 'HIGH', shelfLifeHours: 72,
+    });
+
     const { rows: [tr] } = await pgPool.query(
       `INSERT INTO transport_requests (
-         requester_id, crop_name, crop_category, perishability_level,
+         requester_id, crop_id, crop_name, crop_category, perishability_level,
          quantity_tonnes, unit,
          pickup_address, pickup_city, pickup_state, pickup_lng, pickup_lat,
          destination_address, destination_city, destination_state, destination_lng, destination_lat,
          requested_pickup_time, delivery_deadline, status
        ) VALUES (
-         $1,'Tomato','VEGETABLE','HIGH',8,'TONNE',
+         $1,$2,'Tomato','VEGETABLE','HIGH',8,'TONNE',
          'Farm','Pune','MH',73.8567,18.5204,
-         'Mandi','Mumbai','MH',$2,$3,
+         'Mandi','Mumbai','MH',$3,$4,
          NOW() - INTERVAL '2 hours', NOW() + INTERVAL '24 hours', 'IN_TRANSIT'
        )
        RETURNING id`,
-      [farmer.userId, DEST.lng, DEST.lat]
+      [farmer.userId, cropId, DEST.lng, DEST.lat]
     );
 
     const { rows: [booking] } = await pgPool.query(

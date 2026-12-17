@@ -35,6 +35,7 @@ const app      = require('../../src/app');
 const { pgPool } = require('../../src/config/postgres');
 const UserRepo     = require('../../src/db/repositories/user.repository');
 const ProviderRepo = require('../../src/db/repositories/provider.repository');
+const { ensureCrop } = require('../helpers/crop.helper');
 
 const ts = Date.now().toString().slice(-8);
 let seq = 0;
@@ -100,21 +101,25 @@ const insertVehicle = async (providerId, { status, driverId = null, reg }) => {
 };
 
 const insertRequest = async (farmerId, { deadlineHours }) => {
+  // Crop row first — transport_requests.crop_id is NOT NULL
+  const cropId = await ensureCrop({
+    name: 'Wheat', category: 'GRAIN', perishability: 'LOW',
+  });
   const { rows } = await pgPool.query(
     `INSERT INTO transport_requests (
-       requester_id, crop_name, crop_category, perishability_level,
+       requester_id, crop_id, crop_name, crop_category, perishability_level,
        quantity_tonnes, unit,
        pickup_address, pickup_city, pickup_state, pickup_lng, pickup_lat,
        destination_address, destination_city, destination_state, destination_lng, destination_lat,
        requested_pickup_time, delivery_deadline, status
      ) VALUES (
-       $1,'Wheat','GRAIN','LOW',10,'TONNE',
+       $1,$2,'Wheat','GRAIN','LOW',10,'TONNE',
        'Farm','Pune','MH',73.8567,18.5204,
        'Mandi','Mumbai','MH',72.8777,19.0760,
-       NOW() - INTERVAL '2 hours', NOW() + ($2 || ' hours')::interval, 'IN_TRANSIT'
+       NOW() - INTERVAL '2 hours', NOW() + ($3 || ' hours')::interval, 'IN_TRANSIT'
      )
      RETURNING id`,
-    [farmerId, String(deadlineHours)]
+    [farmerId, cropId, String(deadlineHours)]
   );
   return rows[0].id;
 };

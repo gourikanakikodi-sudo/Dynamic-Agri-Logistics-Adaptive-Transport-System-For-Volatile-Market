@@ -181,14 +181,39 @@ describe('computeMultipliers — total clamps', () => {
   });
 
   it('clamps a collapsing product to the 0.8 floor and flags it', () => {
+    // Production per-factor floors are 0.9, which alone bottom the product at
+    // 0.9 × 0.9 = 0.81 — above the total floor, so the clamp would never fire.
+    // Inject an admin-style rules override that widens ONLY the demand and
+    // fuel per-factor floors to 0.8 while keeping the production total floor
+    // (totals.minMultiplier = 0.8) unchanged. With zero demand (ratio 0 →
+    // 1 + 0.4·(−1) = 0.6 → factor floor 0.8) and fuel index 0
+    // (1 + 0.3·(−1) = 0.70 → factor floor 0.8), seasonal and LOW
+    // perishability stay exactly 1.0, so the unclamped product is 0.8 × 0.8
+    // = 0.64 — genuinely below the total floor.
     const r = DynamicPricing.computeMultipliers({
-      openRequests: 0,        // demandSupply 0.9
+      openRequests: 0,
       availableVehicles: 50,
-      fuelIndex: 0.1,         // fuel 1 + 0.3*(-0.9) = 0.73 → floor 0.9
+      fuelIndex: 0,
       month: 6,
       perishabilityLevel: 'LOW',
       deadlineHoursRemaining: Number.POSITIVE_INFINITY,
+      rules: {
+        ...DynamicPricing.DEFAULT_RULES,
+        demandSupply: { ...DynamicPricing.DEFAULT_RULES.demandSupply, minMultiplier: 0.8 },
+        fuel:          { ...DynamicPricing.DEFAULT_RULES.fuel,          minMultiplier: 0.8 },
+      },
     });
+
+    // Individual multipliers computed as intended before the total clamp
+    expect(r.multipliers.demandSupply).toBe(0.8);
+    expect(r.multipliers.fuelIndex).toBe(0.8);
+    expect(r.multipliers.seasonal).toBe(1);
+    expect(r.multipliers.perishabilityUrgency).toBe(1);
+    expect(r.inputs.demandSupplyRatio).toBe(0);
+
+    // The product collapses below the production total floor of 0.8 …
+    expect(r.unclampedTotal).toBe(0.64);
+    // … and the engine raises it to exactly 0.8 and flags the clamp
     expect(r.totalMultiplier).toBe(0.8);
     expect(r.clamped).toBe(true);
   });

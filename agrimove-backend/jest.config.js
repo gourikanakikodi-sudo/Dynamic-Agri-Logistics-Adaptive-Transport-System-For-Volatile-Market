@@ -44,6 +44,10 @@ module.exports = {
     '!src/config/logger.js',   // Winston config — no unit test value
     '!src/config/morgan.js',   // HTTP logger — tested via integration
     '!src/**/*.constants.js',  // Constants — no logic to test
+    '!src/archive/**',         // Archived Mongo-era code — not runtime, never imported
+    '!src/db/migrate.js',      // CLI runner — executed as a subprocess (globalSetup/CI), invisible to Istanbul
+    '!src/db/verify_5d.js',    // Dead ad-hoc checker — referenced nowhere
+    '!src/db/verify_auth_pg.js', // Dead ad-hoc checker — referenced nowhere
   ],
   coverageThreshold: {
     global: {

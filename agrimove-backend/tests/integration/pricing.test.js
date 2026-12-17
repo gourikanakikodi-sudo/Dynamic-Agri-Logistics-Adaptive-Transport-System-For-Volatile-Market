@@ -29,12 +29,13 @@ const bcrypt   = require('bcryptjs');
 const path     = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
-const app            = require('../../src/app');
-const { pgPool }     = require('../../src/config/postgres');
-const UserRepo       = require('../../src/db/repositories/user.repository');
-const ProviderRepo   = require('../../src/db/repositories/provider.repository');
+const app          = require('../../src/app');
+const { pgPool }   = require('../../src/config/postgres');
+const UserRepo     = require('../../src/db/repositories/user.repository');
+const ProviderRepo = require('../../src/db/repositories/provider.repository');
 const QuotationRepo  = require('../../src/db/repositories/quotation.repository');
 const DynamicPricing = require('../../src/services/dynamicPricingService');
+const { ensureCrop } = require('../helpers/crop.helper');
 
 const ts = Date.now().toString().slice(-8);
 
@@ -95,13 +96,17 @@ const createVerifiedProviderWithRequest = async () => {
   const providerId = provRes.body.data.provider.id || provRes.body.data.provider._id;
   await ProviderRepo.updateById(providerId, { verificationStatus: 'VERIFIED', isActive: true });
 
+  // Crop row first — the strict create schema requires a cropId UUID and the
+  // request row stores crop_id NOT NULL; service denormalizes the crop fields.
+  const cropId = await ensureCrop({
+    name: 'Tomato', category: 'VEGETABLE', perishability: 'HIGH', shelfLifeHours: 72,
+  });
+
   const reqRes = await request(app)
     .post('/api/v1/transport-requests')
     .set('Authorization', `Bearer ${farmer.accessToken}`)
     .send({
-      cropName:           'Tomato',
-      cropCategory:       'VEGETABLE',
-      perishabilityLevel: 'HIGH',
+      cropId,
       quantityTonnes:     8,
       pickupLocation: {
         address: 'Farm Road',
@@ -119,6 +124,12 @@ const createVerifiedProviderWithRequest = async () => {
       deliveryDeadline:    new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
     });
   const requestId = reqRes.body.data?.transportRequest?.id || reqRes.body.data?.request?.id;
+
+  // Service creates requests as DRAFT; quotations require OPEN or MATCHED.
+  await pgPool.query(
+    "UPDATE transport_requests SET status = 'OPEN' WHERE id = $1",
+    [requestId]
+  );
 
   return { providerToken: provider.accessToken, requestId };
 };

@@ -168,8 +168,7 @@ const createTrip = async (bookingId, driverId, actor, io) => {
     });
   }
 
-  AuditLog.log({
-    eventType: AUDIT_EVENTS.DRIVER_ASSIGNED,
+  await AuditLog.log({ eventType: AUDIT_EVENTS.TRIP_CREATED,
     actorId: actor._id,
     actorRole: actor.role,
     targetId: trip._id || trip.id,

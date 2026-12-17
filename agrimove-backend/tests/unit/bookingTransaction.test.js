@@ -20,6 +20,7 @@ const { pgPool }   = require('../../src/config/postgres');
 const VehicleRepo  = require('../../src/db/repositories/vehicle.repository');
 const BookingRepo  = require('../../src/db/repositories/booking.repository');
 const TRRepo       = require('../../src/db/repositories/transport_request.repository');
+const { ensureCrop } = require('../helpers/crop.helper');
 
 // ─── Seed helpers (insert minimal rows needed for FK constraints) ─────────────
 
@@ -57,16 +58,19 @@ const seedMinimalData = async () => {
   `, [seededProviderId]);
   seededVehicleId = v.id;
 
-  // Transport request
+  // Transport request — crop_id is NOT NULL: create the crop row first
+  const seededCropId = await ensureCrop({
+    name: 'Wheat', category: 'GRAIN', perishability: 'LOW',
+  });
   const { rows: [tr] } = await pgPool.query(`
     INSERT INTO transport_requests
-      (requester_id, crop_name, crop_category, perishability_level, quantity_tonnes, unit,
+      (requester_id, crop_id, crop_name, crop_category, perishability_level, quantity_tonnes, unit,
        pickup_address, destination_address, requested_pickup_time, delivery_deadline, status)
-    VALUES ($1, 'Wheat', 'GRAIN', 'LOW', 10, 'TONNE',
+    VALUES ($1, $2, 'Wheat', 'GRAIN', 'LOW', 10, 'TONNE',
             '123 Farm', '456 Market',
             NOW() + INTERVAL '1 day', NOW() + INTERVAL '2 days', 'OPEN')
     RETURNING id
-  `, [seededUserId]);
+  `, [seededUserId, seededCropId]);
   seededRequestId = tr.id;
 };
 

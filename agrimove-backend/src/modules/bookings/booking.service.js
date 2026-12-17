@@ -60,6 +60,17 @@ const createBooking = async (farmerId, data, actor) => {
   }
 
   const acceptableStatuses = [REQUEST_STATUS.OPEN, REQUEST_STATUS.MATCHED];
+  // A BOOKED request is, by definition, a request that already has a booking.
+  // Answer with 409 Conflict (duplicate resource) before the generic status
+  // gate below can mask it as a 422 validation failure. The in-transaction
+  // duplicate-booking check remains as the race-safe backstop when two
+  // bookings race while the request is still OPEN.
+  if (request.status === REQUEST_STATUS.BOOKED) {
+    throw new ApiError(
+      HTTP_STATUS.CONFLICT,
+      'A booking already exists for this transport request.'
+    );
+  }
   if (!acceptableStatuses.includes(request.status)) {
     throw new ApiError(
       HTTP_STATUS.UNPROCESSABLE_ENTITY,
@@ -258,31 +269,67 @@ const updateBookingStatus = async (
   if (newStatus === BOOKING_STATUS.REJECTED) {
     updateFields.rejectedAt = new Date();
     updateFields.rejectionReason = reason || '';
-
-    await VehicleRepo.releaseFromBooking(booking.vehicleId);
-
-    await TRRepo.updateById(booking.requestId, {
-      status: REQUEST_STATUS.OPEN,
-      bookingId: null,
-    });
   }
 
   if (newStatus === BOOKING_STATUS.CANCELLED) {
     updateFields.cancelledAt = new Date();
     updateFields.cancellationReason = reason || '';
-
-    await VehicleRepo.releaseFromBooking(booking.vehicleId);
-
-    await TRRepo.updateById(booking.requestId, {
-      status: REQUEST_STATUS.OPEN,
-      bookingId: null,
-    });
   }
 
-  const updated = await BookingRepo.updateById(
-    bookingId,
-    updateFields
-  );
+  // ── Atomic status transition ────────────────────────────────────────────────
+  // Vehicle release, transport-request reopen and the booking's own status
+  // update run inside ONE PostgreSQL transaction on a single client, with the
+  // booking row locked (SELECT ... FOR UPDATE) and the status transition
+  // revalidated from the locked row so a concurrent confirm/reject/cancel
+  // cannot interleave. Any failure rolls every mutation back together.
+  // Socket emits and FCM pushes remain strictly AFTER COMMIT.
+  const client = await pgPool.connect();
+  let updated;
+
+  try {
+    await client.query('BEGIN');
+
+    const { rows: lockedRows } = await client.query(
+      'SELECT status FROM bookings WHERE id = $1 FOR UPDATE',
+      [bookingId]
+    );
+    if (!lockedRows[0]) {
+      throw new ApiError(HTTP_STATUS.NOT_FOUND, 'Booking not found.');
+    }
+
+    const lockedAllowed = BOOKING_VALID_TRANSITIONS[lockedRows[0].status] || [];
+    if (!lockedAllowed.includes(newStatus)) {
+      throw new ApiError(
+        HTTP_STATUS.CONFLICT,
+        `Booking was concurrently updated — transition from ${lockedRows[0].status} to ${newStatus} aborted.`
+      );
+    }
+
+    if (
+      newStatus === BOOKING_STATUS.REJECTED ||
+      newStatus === BOOKING_STATUS.CANCELLED
+    ) {
+      await VehicleRepo.releaseFromBooking(booking.vehicleId, client);
+
+      await TRRepo.updateById(
+        booking.requestId,
+        {
+          status: REQUEST_STATUS.OPEN,
+          bookingId: null,
+        },
+        client
+      );
+    }
+
+    updated = await BookingRepo.updateById(bookingId, updateFields, client);
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 
   const BOOKING_EVENTS = {
     [BOOKING_STATUS.CONFIRMED]: 'booking:confirmed',

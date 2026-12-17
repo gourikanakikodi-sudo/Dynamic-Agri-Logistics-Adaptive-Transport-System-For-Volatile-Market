@@ -30,6 +30,7 @@ const { pgPool }   = require('../../src/config/postgres');
 const UserRepo     = require('../../src/db/repositories/user.repository');
 const ProviderRepo = require('../../src/db/repositories/provider.repository');
 const { validUserPayload, validVehiclePayload } = require('../helpers/fixtures');
+const { ensureCrop } = require('../helpers/crop.helper');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -76,14 +77,20 @@ const createVehicle = async (accessToken) => {
   return res.body.data.vehicle;
 };
 
+// Shared crop id for request creation. Declared at MODULE scope so the
+// module-level createOpenRequest closure can read the value assigned in the
+// describe's beforeAll (a describe-scoped declaration would shadow it and
+// leave the helper reading an undefined binding).
+let cropId;
+
 const createOpenRequest = async (farmerToken) => {
   const res = await request(app)
     .post('/api/v1/transport-requests')
     .set('Authorization', `Bearer ${farmerToken}`)
     .send({
-      cropName:           'Wheat',
-      cropCategory:       'GRAIN',
-      perishabilityLevel: 'LOW',
+      // cropId is required by the strict create schema; the service resolves
+      // the crop row and denormalizes name/category/perishability itself.
+      cropId,
       quantityTonnes:     10,
       pickupLocation: {
         address: '123 Farm Road',
@@ -134,6 +141,8 @@ describe('Atomic Booking Transaction', () => {
   let prov, vehicle, farmer1Token, farmer2Token, farmer1Id;
 
   beforeAll(async () => {
+    // Crop row must exist before any transport request is created (crop_id NOT NULL)
+    cropId  = await ensureCrop({ name: 'Wheat', category: 'GRAIN', perishability: 'LOW' });
     prov    = await createVerifiedProvider();
     vehicle = await createVehicle(prov.accessToken);
 
