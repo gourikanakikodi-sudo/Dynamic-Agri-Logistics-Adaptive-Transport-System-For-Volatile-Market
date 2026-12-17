@@ -27,6 +27,7 @@ const { ADMIN_ROLES, ROLES } = require('../../constants/roles.constants');
 const { getIO } = require('../../config/socket');
 const { sendPushNotification } = require('../notifications/notification.service');
 const { NOTIFICATION_EVENTS } = require('../../constants/notificationEvents.constants');
+const DynamicPricing = require('../../services/dynamicPricingService');
 const logger = require('../../config/logger');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -105,10 +106,29 @@ const createQuotation = async (actorUserId, data, actor) => {
     );
   }
 
+  // ── Adaptive dynamic price (Phase 5) ───────────────────────────────────────
+  // Always computed for auditability: base fare (rate-table or distance-derived),
+  // the four market multipliers, and the clamped total. When the provider did
+  // not propose a price, the dynamic fare becomes the quotation price.
+  const dynamicFare = await DynamicPricing.calculateDynamicFare({
+    distanceKm: null, // derived from the request's own pickup/destination coordinates
+    vehicleType: data.vehicleId ? (await VehicleRepo.findById(data.vehicleId)).vehicleType : null,
+    quantityTonnes: transportRequest.quantityTonnes,
+    request: transportRequest,
+  });
+  const pricingCtx = dynamicFare.dynamicPricing;
+  const suggestedPrice = pricingCtx.adjustedFare;
+  const proposedPrice = Number.isFinite(data.proposedPrice) && data.proposedPrice > 0
+    ? data.proposedPrice
+    : suggestedPrice;
+
   const quotation = await QuotationRepo.create({
     transportRequestId:    data.transportRequestId,
     providerId:            provider.id,
-    proposedPrice:         data.proposedPrice,
+    proposedPrice,
+    basePrice:             dynamicFare.totalFare,
+    dynamicMultiplier:     pricingCtx.totalMultiplier,
+    pricingBreakdown:      pricingCtx,
     estimatedPickupDate:   data.estimatedPickupDate   ? new Date(data.estimatedPickupDate)   : null,
     estimatedDeliveryDate: data.estimatedDeliveryDate ? new Date(data.estimatedDeliveryDate) : null,
     notes:                 data.notes || '',
@@ -122,7 +142,13 @@ const createQuotation = async (actorUserId, data, actor) => {
     targetId:    quotation._id,
     targetModel: 'Quotation',
     description: `Provider ${actor.email} submitted quotation for request ${data.transportRequestId}`,
-    metadata:    { proposedPrice: data.proposedPrice, providerId: String(provider.id) },
+    metadata:    {
+      proposedPrice,
+      suggestedDynamicPrice: suggestedPrice,
+      basePrice:            dynamicFare.totalFare,
+      dynamicMultiplier:     pricingCtx.totalMultiplier,
+      providerId:            String(provider.id),
+    },
     ipAddress:   actor._ipAddress,
   });
 

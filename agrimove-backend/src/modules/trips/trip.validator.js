@@ -28,4 +28,25 @@ const confirmDeliverySchema = z.object({
   proofUrl: z.string().url('Must be a valid URL').optional(),
 }).strict();
 
-module.exports = { createTripSchema, updateTripStatusSchema, listTripsQuerySchema, confirmDeliverySchema };
+// ─── Phase 6: disruption reporting & adaptive reassignment ────────────────────
+
+const reportDisruptionSchema = z.object({
+  type: z.enum(
+    ['BREAKDOWN', 'VEHICLE_UNAVAILABLE', 'DELAY', 'DRIVER_CANCELLED'],
+    {
+      required_error: 'Disruption type is required',
+      invalid_type_error: 'type must be one of: BREAKDOWN, VEHICLE_UNAVAILABLE, DELAY, DRIVER_CANCELLED',
+    }
+  ),
+  reason:       z.string().trim().max(300).optional(),
+  delayMinutes:  z.coerce.number().int().min(1).max(10000).optional(),
+  autoReassign:  z.boolean().optional(),
+}).strict();
+
+module.exports = {
+  createTripSchema,
+  updateTripStatusSchema,
+  listTripsQuerySchema,
+  confirmDeliverySchema,
+  reportDisruptionSchema,
+};

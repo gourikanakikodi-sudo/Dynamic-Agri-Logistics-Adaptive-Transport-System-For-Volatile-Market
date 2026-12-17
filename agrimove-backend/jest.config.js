@@ -5,14 +5,16 @@
  *
  * Test environment isolation:
  *   - Uses .env.test for all test runs (not .env, never production)
- *   - Tests run against mongodb://127.0.0.1:27017/agrimove_test
+ *   - Tests run against PostgreSQL database PG_DATABASE=agrimove_test
+ *   - globalSetup refuses any database whose name lacks "test" and applies
+ *     all pending migrations before the first suite
  *   - Rate limiting is configured for high throughput in tests via .env.test
  *   - BCRYPT_SALT_ROUNDS=4 in tests for speed (still uses real bcrypt)
  *
  * Test structure:
  *   tests/
- *   ├── unit/          → Service logic, validators, utilities (no HTTP, no DB)
- *   ├── integration/   → API endpoints via Supertest + real MongoDB
+ *   ├── unit/          → Service logic, validators, utilities
+ *   ├── integration/   → API endpoints via Supertest + real PostgreSQL
  *   ├── security/      → IDOR, auth bypass, injection attempts
  *   ├── helpers/       → Reusable factories and auth helpers
  *   └── setup/         → Global Jest setup/teardown
@@ -42,6 +44,10 @@ module.exports = {
     '!src/config/logger.js',   // Winston config — no unit test value
     '!src/config/morgan.js',   // HTTP logger — tested via integration
     '!src/**/*.constants.js',  // Constants — no logic to test
+    '!src/archive/**',         // Archived Mongo-era code — not runtime, never imported
+    '!src/db/migrate.js',      // CLI runner — executed as a subprocess (globalSetup/CI), invisible to Istanbul
+    '!src/db/verify_5d.js',    // Dead ad-hoc checker — referenced nowhere
+    '!src/db/verify_auth_pg.js', // Dead ad-hoc checker — referenced nowhere
   ],
   coverageThreshold: {
     global: {
@@ -51,7 +57,7 @@ module.exports = {
       statements: 60,
     },
   },
-  coverageReporters: ['text', 'lcov', 'html'],
+  coverageReporters: ['text', 'text-summary', 'lcov', 'html', 'json-summary'],
 
   // Verbose output for CI clarity
   verbose: true,

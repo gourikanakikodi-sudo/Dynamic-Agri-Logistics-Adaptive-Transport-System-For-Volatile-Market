@@ -93,7 +93,8 @@ CREATE OR REPLACE TRIGGER users_updated_at
   FOR EACH ROW EXECUTE FUNCTION trigger_set_updated_at();
 
 -- ── crops ─────────────────────────────────────────────────────────────────────
--- Static crop catalogue seeded from src/utils/seedCrops.js.
+-- Crop catalogue. Core reference crops are seeded by migration
+-- 022_seed_core_crops.sql (idempotent, ON CONFLICT (name) DO NOTHING).
 -- preferredVehicleTypes stored as vehicle_type[] (native PostgreSQL array).
 
 CREATE TABLE IF NOT EXISTS crops (

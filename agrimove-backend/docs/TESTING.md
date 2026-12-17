@@ -107,7 +107,16 @@ it('authenticated endpoint works', async () => {
 });
 ```
 
-## Coverage Targets
+## Coverage
+
+```bash
+npm run test:cover   # full suite with coverage (local)
+npm run test:ci      # serialized run with coverage — same command CI uses
+```
+
+Jest writes `coverage/lcov.info`, `coverage/coverage-summary.json` and an HTML
+report. The CI coverage job prints the statement/branch/function/line totals and
+uploads them as the `backend-coverage` artifact.
 
 Minimum coverage thresholds (from `jest.config.js`):
 
@@ -124,4 +133,5 @@ Coverage targets will increase as more phases are delivered.
 
 Tests run automatically on every push and pull request via `.github/workflows/ci.yml`.
 The pipeline spins up a PostgreSQL service, runs unit tests, integration tests, and
-security tests in separate jobs. A failing test blocks the merge.
+security tests in separate jobs, then executes the full serialized suite with coverage.
+A failing test or a coverage threshold breach blocks the merge.

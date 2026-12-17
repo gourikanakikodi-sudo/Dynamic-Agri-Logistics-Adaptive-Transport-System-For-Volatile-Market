@@ -10,11 +10,12 @@
     "lint": "eslint src --ext .js",
     "lint:fix": "eslint src --ext .js --fix",
     "format": "prettier --write \"src/**/*.js\"",
-    "test": "jest",
+    "test": "jest --runInBand",
     "test:unit": "jest tests/unit --testTimeout=10000",
-    "test:int": "jest tests/integration --testTimeout=30000",
-    "test:sec": "jest tests/security --testTimeout=30000",
+    "test:int": "jest tests/integration --runInBand --testTimeout=30000",
+    "test:sec": "jest tests/security --runInBand --testTimeout=30000",
     "test:cover": "jest --coverage",
+    "test:ci": "jest --runInBand --coverage",
     "test:sprint4": "node scripts/run-sprint4-test.js",
     "test:tracking": "node scripts/run-tracking-test.js",
     "test:invoices": "node scripts/run-invoice-analytics-test.js",
@@ -66,7 +67,7 @@
     "supply-chain",
     "nodejs",
     "express",
-    "mongodb"
+    "postgresql"
   ],
   "author": "AgriMove Engineering Team",
   "license": "MIT"

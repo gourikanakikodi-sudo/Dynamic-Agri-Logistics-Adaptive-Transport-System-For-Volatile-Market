@@ -5,7 +5,16 @@
  * PostgreSQL implementation (DEF-009 fix)
  *
  * Vehicle and driver data now read from PostgreSQL via VehicleRepo / DriverRepo.
- * Scoring logic and algorithm unchanged.
+ *
+ * Phase 4 — real distance:
+ *   Vehicles have no currentLocation column; the vehicle's position is derived
+ *   in this priority:
+ *     1. DRIVER_GPS        — the assigned driver's latest GPS fix (drivers table)
+ *     2. PROVIDER_GPS      — latest GPS fix of any AVAILABLE driver of the same provider
+ *     3. PROVIDER_BASE     — centroid of the provider's registered address city
+ *     4. DEFAULT           — DEFAULT_DISTANCE_KM when nothing is known
+ *   The chosen source is returned as `distanceSource` on every result row so
+ *   the API response is transparent about how distance was computed.
  */
 
 const VehicleRepo = require('../../db/repositories/vehicle.repository');
@@ -18,12 +27,15 @@ const { ratingScore }        = require('./scoring/ratingScore');
 const { reliabilityScore }   = require('./scoring/reliabilityScore');
 const { perishabilityScore } = require('./scoring/perishabilityScore');
 const { deadlineScore }      = require('./scoring/deadlineScore');
+const DynamicPricing = require('../../services/dynamicPricingService');
 
 const {
   WEIGHTS_BY_PERISHABILITY,
   MIN_CAPACITY_RATIO,
   DEADLINE_FEASIBILITY_FACTOR,
   DEFAULT_SPEED_KMH,
+  DEFAULT_DISTANCE_KM,
+  CITY_CENTROIDS,
   MAX_CANDIDATES,
 } = require('./matching.config');
 
@@ -39,12 +51,14 @@ const isDeadlineFeasible = (distanceKm, request) => {
 
 // ─── Score a single candidate ──────────────────────────────────────────────────
 
-const scoreCandidate = (vehicle, provider, request, distanceKm, allDistances, allCosts) => {
+const scoreCandidate = (vehicle, provider, request, distanceKm, allDistances, allCosts, pricingMultiplier) => {
   const perishability = request.perishabilityLevel || 'MEDIUM';
   const weights       = WEIGHTS_BY_PERISHABILITY[perishability] || WEIGHTS_BY_PERISHABILITY.MEDIUM;
 
   const travelHours = distanceKm / DEFAULT_SPEED_KMH;
-  const estCost     = estimateCost(vehicle.vehicleType, distanceKm, request.quantityTonnes);
+  // Dynamic market price (Phase 5): base rate-table cost times the adaptive multiplier.
+  const baseCost   = estimateCost(vehicle.vehicleType, distanceKm, request.quantityTonnes);
+  const estCost    = Math.round(baseCost * pricingMultiplier);
 
   const requiresRefrigeration = request.cropInfo ? request.cropInfo.requiresRefrigeration : false;
 
@@ -56,8 +70,8 @@ const scoreCandidate = (vehicle, provider, request, distanceKm, allDistances, al
   const breakdown = {
     capacity:     capacityScore(vehicle.capacity.weightTons, request.quantityTonnes),
     cost:         costScore(estCost, request.budgetMax, minCost, maxCost),
-    rating:       ratingScore(provider.rating?.average || 0, provider.rating?.count || 0),
-    reliability:  reliabilityScore(provider.completedOnTime || 0, provider.totalTrips || 0),
+    rating:       ratingScore(provider.rating?.average, provider.rating?.count),
+    reliability:  reliabilityScore(provider.completedOnTime ?? null, provider.totalTrips ?? null),
     perishability:perishabilityScore(vehicle.vehicleType, perishability, requiresRefrigeration),
     deadline:     deadlineScore(travelHours, request.requestedPickupTime, request.deliveryDeadline),
     distance:     distanceScore(distanceKm, minDist, maxDist),
@@ -76,6 +90,7 @@ const scoreCandidate = (vehicle, provider, request, distanceKm, allDistances, al
     overallScore:        Math.round(overallScore * 10) / 10,
     scoreBreakdown:      breakdown,
     estimatedCost:       estCost,
+    estimatedCostBase:   baseCost,
     estimatedDistanceKm: Math.round(distanceKm),
     estimatedTravelHours:Math.round(travelHours * 10) / 10,
   };
@@ -116,6 +131,16 @@ const generateReason = (scoreBreakdown, perishability, overallScore) => {
 const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
   const pickupCoords = request.pickupLocation?.coordinates;
 
+  // ── Adaptive pricing context (Phase 5) ──────────────────────────────────────
+  // One multiplier set per request: demand/supply in the pickup region, the
+  // admin-configured fuel index, the seasonal harvest factor, and the crop's
+  // perishability urgency. Every cost figure below is dynamic-adjusted and the
+  // pre-multiplier base cost is preserved as estimatedCostBase.
+  const pricingCtx        = await DynamicPricing.buildPricingContext(request);
+  const pricingMultiplier = pricingCtx.totalMultiplier;
+  const dynCost = (vehicleType, distanceKm, tonnes) =>
+    Math.round(estimateCost(vehicleType, distanceKm, tonnes) * pricingMultiplier);
+
   // ── Fetch AVAILABLE vehicles from PostgreSQL (with provider data) ──────────
   // VehicleRepo.list() returns vehicles with providerId populated (company_name etc.)
   // MAX_CANDIDATES caps the query to avoid runaway scans.
@@ -146,6 +171,58 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
       .filter(Boolean)
   );
 
+  // ── Bulk-resolve real GPS locations for all candidate vehicles ────────────
+  // DriverRepo.bulkGetVehicleLocations returns Map<vehicleId, {lat,lng}> using:
+  //   1. the vehicle's assigned driver GPS, then
+  //   2. the most recent AVAILABLE-driver GPS of the same provider.
+  const vehicleIdList   = vehicles.map((v) => v._id || v.id);
+  const providerIdList  = vehicles.map((v) => {
+    const p = (typeof v.providerId === 'object' && v.providerId !== null) ? v.providerId : null;
+    return p ? (p._id || p.id) : null;
+  });
+  const vehicleLocations = await DriverRepo.bulkGetVehicleLocations(vehicleIdList, providerIdList);
+
+  /**
+   * Resolve the distance between a vehicle and the request's pickup point.
+   * Returns { km, source } where source documents which fallback tier was used.
+   */
+  const resolveDistance = (vehicle, provider) => {
+    const vid = vehicle._id || vehicle.id;
+
+    // Tier 1 & 2: real driver GPS (assigned driver, else provider's best AVAILABLE driver)
+    const gps = vehicleLocations.get(vid);
+    if (pickupCoords && gps) {
+      return {
+        km:     haversineKm(gps.lat, gps.lng, pickupCoords[1], pickupCoords[0]),
+        source: 'DRIVER_GPS',
+      };
+    }
+
+    // Defensive: honour a vehicle-level GPS if one is ever attached
+    if (pickupCoords && vehicle.currentLocation?.coordinates?.length === 2) {
+      const [vLng, vLat] = vehicle.currentLocation.coordinates;
+      return {
+        km:     haversineKm(vLat, vLng, pickupCoords[1], pickupCoords[0]),
+        source: 'VEHICLE_GPS',
+      };
+    }
+
+    // Tier 3: provider's registered base city centroid
+    if (pickupCoords) {
+      const cityKey   = String(provider?.addressCity || '').trim().toLowerCase();
+      const centroid  = CITY_CENTROIDS[cityKey];
+      if (centroid) {
+        return {
+          km:     haversineKm(centroid.lat, centroid.lng, pickupCoords[1], pickupCoords[0]),
+          source: 'PROVIDER_BASE',
+        };
+      }
+    }
+
+    // Tier 4: nothing known — flat default distance
+    return { km: DEFAULT_DISTANCE_KM, source: 'DEFAULT' };
+  };
+
   const candidates = [];
 
   for (const vehicle of vehicles) {
@@ -171,20 +248,13 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
     // Refrigeration hard constraint
     if (request.cropInfo?.requiresRefrigeration && vehicle.vehicleType !== 'REFRIGERATED_TRUCK') {continue;}
 
-    // Distance calculation
-    // vehicle.currentLocation is not stored on the PG vehicles table (it lives on drivers).
-    // Fall back to 50 km default — same behaviour as before for vehicles without GPS.
-    let distanceKm = 50;
-    if (pickupCoords && vehicle.currentLocation?.coordinates?.length === 2) {
-      const [vLng, vLat] = vehicle.currentLocation.coordinates;
-      const [pLng, pLat] = pickupCoords;
-      distanceKm = haversineKm(vLat, vLng, pLat, pLng);
-    }
+    // Real distance — driver GPS → provider AVAILABLE-driver GPS → provider base city → default
+    const { km: distanceKm, source: distanceSource } = resolveDistance(vehicle, provider);
 
     // Deadline feasibility hard constraint
     if (!isDeadlineFeasible(distanceKm, request)) {continue;}
 
-    candidates.push({ vehicle, provider, distanceKm });
+    candidates.push({ vehicle, provider, distanceKm, distanceSource });
   }
 
   if (candidates.length === 0) {return [];}
@@ -201,7 +271,10 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
       providerId:          c.provider._id || c.provider.id,
       companyName:         c.provider.companyName,
       estimatedDistanceKm: Math.round(c.distanceKm),
-      estimatedCost:       estimateCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
+      distanceSource:       c.distanceSource,
+      estimatedCostBase:   estimateCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
+      estimatedCost:       dynCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
+      dynamicMultiplier:   pricingMultiplier,
       mode:                'NEAREST',
       reason:              `Selected as nearest available vehicle (${Math.round(c.distanceKm)} km from pickup).`,
     }));
@@ -211,7 +284,8 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
   if (mode === 'CHEAPEST') {
     const withCost = candidates.map((c) => ({
       ...c,
-      estCost: estimateCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
+      estCost: dynCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
+      estCostBase: estimateCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes),
     }));
     const sorted = [...withCost].sort((a, b) => a.estCost - b.estCost);
     return sorted.slice(0, 1).map((c, i) => ({
@@ -223,7 +297,10 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
       providerId:          c.provider._id || c.provider.id,
       companyName:         c.provider.companyName,
       estimatedDistanceKm: Math.round(c.distanceKm),
+      distanceSource:       c.distanceSource,
+      estimatedCostBase:   c.estCostBase,
       estimatedCost:       c.estCost,
+      dynamicMultiplier:   pricingMultiplier,
       mode:                'CHEAPEST',
       reason:              `Selected as cheapest available vehicle (estimated ₹${c.estCost}).`,
     }));
@@ -232,11 +309,11 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
   // ── MULTIFACTOR scoring ─────────────────────────────────────────────────────
   const allDistances = candidates.map((c) => c.distanceKm);
   const allCosts     = candidates.map((c) =>
-    estimateCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes)
+    dynCost(c.vehicle.vehicleType, c.distanceKm, request.quantityTonnes)
   );
 
   const scored = candidates.map((c) => {
-    const result = scoreCandidate(c.vehicle, c.provider, request, c.distanceKm, allDistances, allCosts);
+    const result = scoreCandidate(c.vehicle, c.provider, request, c.distanceKm, allDistances, allCosts, pricingMultiplier);
     return { ...c, ...result };
   });
 
@@ -252,8 +329,11 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
     companyName:         c.provider.companyName,
     overallScore:        c.overallScore,
     scoreBreakdown:      c.scoreBreakdown,
+    estimatedCostBase:   c.estimatedCostBase,
     estimatedCost:       c.estimatedCost,
+    dynamicMultiplier:   pricingMultiplier,
     estimatedDistanceKm: c.estimatedDistanceKm,
+    distanceSource:      c.distanceSource,
     estimatedTravelHours:c.estimatedTravelHours,
     mode:                'MULTIFACTOR',
     reason:              generateReason(c.scoreBreakdown, request.perishabilityLevel, c.overallScore),

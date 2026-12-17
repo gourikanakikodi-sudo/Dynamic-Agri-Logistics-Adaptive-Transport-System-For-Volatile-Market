@@ -3,8 +3,8 @@
 /**
  * TransportRequestRepository — PostgreSQL data-access for transport_requests.
  *
- * MongoDB TransportRequest model stays intact for:
- *   quotation.service, analytics.service, evaluation.service (not yet migrated).
+ * Sole source of request persistence for quotation, booking, matching,
+ * tracking and evaluation flows.
  */
 
 const { pgPool } = require('../../config/postgres');
@@ -227,8 +227,13 @@ const create = async ({
 
 // ─── Update ───────────────────────────────────────────────────────────────────
 
-/** Partial update — only provided fields are changed. */
-const updateById = async (id, fields) => {
+/** Partial update — only provided fields are changed.
+ * @param {string}          id
+ * @param {object}          fields
+ * @param {pg.Client|null}  [client]  Optional transactional pg client
+ */
+const updateById = async (id, fields, client) => {
+  const db = client || pgPool;
   const colMap = {
     status:               'status',
     bookingId:            'booking_id',
@@ -261,7 +266,7 @@ const updateById = async (id, fields) => {
 
   if (setClauses.length === 0) {return findById(id);}
 
-  const { rows } = await pgPool.query(
+  const { rows } = await db.query(
     `UPDATE transport_requests SET ${setClauses.join(', ')}, updated_at = NOW()
      WHERE id = $1 RETURNING ${COLS}`,
     values

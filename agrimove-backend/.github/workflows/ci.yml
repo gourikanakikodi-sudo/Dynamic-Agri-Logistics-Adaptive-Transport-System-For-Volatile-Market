@@ -13,6 +13,28 @@ concurrency:
 
 env:
   NODE_VERSION: '20'
+  PG_HOST: localhost
+  PG_PORT: '5432'
+  PG_DATABASE: agrimove_test
+  PG_USER: postgres
+  PG_PASSWORD: ci_test_postgres_password
+  PG_SSL: 'false'
+  JWT_ACCESS_SECRET: ci_test_access_secret_32_chars_minimum
+  JWT_REFRESH_SECRET: ci_test_refresh_secret_32_chars_minimum
+  JWT_ACCESS_EXPIRES_IN: 15m
+  JWT_REFRESH_EXPIRES_IN: 7d
+  BCRYPT_SALT_ROUNDS: '4'
+  CLIENT_URL: http://localhost:5173
+  SMTP_USER: ci@agrimove.test
+  SMTP_PASS: ci_password
+  SMTP_HOST: localhost
+  SMTP_PORT: '1025'
+  CLOUDINARY_CLOUD_NAME: test_cloud
+  CLOUDINARY_API_KEY: test_api_key
+  CLOUDINARY_API_SECRET: test_api_secret
+  RATE_LIMIT_MAX: '1000'
+  AUTH_RATE_LIMIT_MAX: '100'
+  OTP_EXPIRY_MINUTES: '10'
 
 jobs:
   # ─── Job 1: Audit + Lint + Format ─────────────────────────────────────────
@@ -37,7 +59,6 @@ jobs:
       - name: Security audit
         run: npm audit --audit-level=high
         # Fail on high or critical vulnerabilities only
-        # Low/moderate vulnerabilities generate a warning, not a failure
 
       - name: Lint
         run: npm run lint
@@ -45,49 +66,13 @@ jobs:
       - name: Format check
         run: npx prettier --check "src/**/*.js"
 
-  # ─── Job 2: Unit Tests ────────────────────────────────────────────────────
+  # ─── Job 2: Unit Tests (PostgreSQL-backed harness) ───────────────────────
+  # Since Phase 2 the Jest global setup verifies a test PostgreSQL database and
+  # runs migrations, so even the unit job needs the Postgres service.
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: quality
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run unit tests
-        run: npm run test:unit
-        env:
-          NODE_ENV: test
-          # Unit tests use .env.test from the repository (no real secrets)
-          # .env.test is committed (safe — contains only test-safe placeholder values)
-          MONGODB_URI: mongodb://localhost:27017/agrimove_test
-          JWT_ACCESS_SECRET: ci_test_access_secret_32_chars_minimum
-          JWT_REFRESH_SECRET: ci_test_refresh_secret_32_chars_minimum
-          JWT_ACCESS_EXPIRES_IN: 15m
-          JWT_REFRESH_EXPIRES_IN: 7d
-          BCRYPT_SALT_ROUNDS: '4'
-          SMTP_USER: ci@agrimove.test
-          SMTP_PASS: ci_password
-          CLOUDINARY_CLOUD_NAME: test_cloud
-          CLOUDINARY_API_KEY: test_api_key
-          CLOUDINARY_API_SECRET: test_api_secret
-
-  # ─── Job 3: Integration + Security Tests ─────────────────────────────────
-  integration-tests:
-    name: Integration & Security Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     needs: quality
 
     services:
@@ -105,12 +90,43 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-      mongodb:
-        image: mongo:7.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply database migrations
+        run: npm run db:migrate
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+  # ─── Job 3: Integration + Security + Coverage ─────────────────────────────
+  integration-tests:
+    name: Integration, Security & Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: quality
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: agrimove_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_postgres_password
         ports:
-          - 27017:27017
+          - 5432:5432
         options: >-
-          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-cmd "pg_isready -U postgres -d agrimove_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -128,102 +144,41 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Wait for MongoDB
-        run: |
-          until mongosh --eval 'db.adminCommand("ping")' --quiet; do
-            echo "Waiting for MongoDB..."
-            sleep 2
-          done
-
       - name: Apply database migrations
         run: npm run db:migrate
-        env:
-          PG_HOST: localhost
-          PG_PORT: '5432'
-          PG_DATABASE: agrimove_test
-          PG_USER: postgres
-          PG_PASSWORD: ci_test_postgres_password
-          PG_SSL: 'false'
 
       - name: Run integration tests
         run: npm run test:int
-        env:
-          NODE_ENV: test
-          PG_HOST: localhost
-          PG_PORT: '5432'
-          PG_DATABASE: agrimove_test
-          PG_USER: postgres
-          PG_PASSWORD: ci_test_postgres_password
-          PG_SSL: 'false'
-          MONGODB_URI: mongodb://localhost:27017/agrimove_test
-          JWT_ACCESS_SECRET: ci_test_access_secret_32_chars_minimum
-          JWT_REFRESH_SECRET: ci_test_refresh_secret_32_chars_minimum
-          JWT_ACCESS_EXPIRES_IN: 15m
-          JWT_REFRESH_EXPIRES_IN: 7d
-          BCRYPT_SALT_ROUNDS: '4'
-          CLIENT_URL: http://localhost:5173
-          SMTP_USER: ci@agrimove.test
-          SMTP_PASS: ci_password
-          CLOUDINARY_CLOUD_NAME: test_cloud
-          CLOUDINARY_API_KEY: test_api_key
-          CLOUDINARY_API_SECRET: test_api_secret
-          RATE_LIMIT_MAX: '1000'
-          AUTH_RATE_LIMIT_MAX: '100'
-          OTP_EXPIRY_MINUTES: '10'
 
       - name: Run security tests
         run: npm run test:sec
-        env:
-          NODE_ENV: test
-          PG_HOST: localhost
-          PG_PORT: '5432'
-          PG_DATABASE: agrimove_test
-          PG_USER: postgres
-          PG_PASSWORD: ci_test_postgres_password
-          PG_SSL: 'false'
-          MONGODB_URI: mongodb://localhost:27017/agrimove_test
-          JWT_ACCESS_SECRET: ci_test_access_secret_32_chars_minimum
-          JWT_REFRESH_SECRET: ci_test_refresh_secret_32_chars_minimum
-          JWT_ACCESS_EXPIRES_IN: 15m
-          JWT_REFRESH_EXPIRES_IN: 7d
-          BCRYPT_SALT_ROUNDS: '4'
-          CLIENT_URL: http://localhost:5173
-          SMTP_USER: ci@agrimove.test
-          SMTP_PASS: ci_password
-          CLOUDINARY_CLOUD_NAME: test_cloud
-          CLOUDINARY_API_KEY: test_api_key
-          CLOUDINARY_API_SECRET: test_api_secret
-          RATE_LIMIT_MAX: '1000'
-          AUTH_RATE_LIMIT_MAX: '100'
-          OTP_EXPIRY_MINUTES: '10'
 
-      - name: Run full Jest test suite
-        run: npm test
-        env:
-          NODE_ENV: test
-          PG_HOST: localhost
-          PG_PORT: '5432'
-          PG_DATABASE: agrimove_test
-          PG_USER: postgres
-          PG_PASSWORD: ci_test_postgres_password
-          PG_SSL: 'false'
-          MONGODB_URI: mongodb://localhost:27017/agrimove_test
-          JWT_ACCESS_SECRET: ci_test_access_secret_32_chars_minimum
-          JWT_REFRESH_SECRET: ci_test_refresh_secret_32_chars_minimum
-          JWT_ACCESS_EXPIRES_IN: 15m
-          JWT_REFRESH_EXPIRES_IN: 7d
-          BCRYPT_SALT_ROUNDS: '4'
-          CLIENT_URL: http://localhost:5173
-          SMTP_USER: ci@agrimove.test
-          SMTP_PASS: ci_password
-          CLOUDINARY_CLOUD_NAME: test_cloud
-          CLOUDINARY_API_KEY: test_api_key
-          CLOUDINARY_API_SECRET: test_api_secret
-          RATE_LIMIT_MAX: '1000'
-          AUTH_RATE_LIMIT_MAX: '100'
-          OTP_EXPIRY_MINUTES: '10'
+      - name: Run full suite with coverage
+        run: npm run test:ci
 
-  # ─── Job 4: Startup Verification ──────────────────────────────────────────
+      - name: Coverage summary
+        if: always()
+        run: |
+          echo "────────────────────────────────────────"
+          echo " AgriMove backend coverage (Jest/Istanbul)"
+          echo "────────────────────────────────────────"
+          if [ -f coverage/coverage-summary.json ]; then
+            node -e "const s=require('./coverage/coverage-summary.json').total;console.log('Statements: '+s.statements.covered+'/'+s.statements.total);console.log('Branches:   '+s.branches.covered+'/'+s.branches.total);console.log('Functions:  '+s.functions.covered+'/'+s.functions.total);console.log('Lines:      '+s.lines.covered+'/'+s.lines.total);"
+          else
+            echo "coverage/coverage-summary.json not found"
+          fi
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: |
+            coverage/lcov.info
+            coverage/coverage-summary.json
+          if-no-files-found: warn
+
+  # ─── Job 4: Startup Verification (PostgreSQL fail-fast) ──────────────────
   startup:
     name: Server Startup Verification
     runs-on: ubuntu-latest
@@ -245,16 +200,6 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-      mongodb:
-        image: mongo:7.0
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -271,12 +216,7 @@ jobs:
       - name: Apply database migrations
         run: npm run db:migrate
         env:
-          PG_HOST: localhost
-          PG_PORT: '5432'
           PG_DATABASE: agrimove_ci
-          PG_USER: postgres
-          PG_PASSWORD: ci_test_postgres_password
-          PG_SSL: 'false'
 
       - name: Start server and verify endpoints
         run: |
@@ -288,7 +228,6 @@ jobs:
           export PG_USER=postgres
           export PG_PASSWORD=ci_test_postgres_password
           export PG_SSL=false
-          export MONGODB_URI=mongodb://localhost:27017/agrimove_ci
           export JWT_ACCESS_SECRET=ci_prod_access_secret_minimum_32_chars_abc
           export JWT_REFRESH_SECRET=ci_prod_refresh_secret_minimum_32_chars_xyz
           export JWT_ACCESS_EXPIRES_IN=15m
@@ -297,6 +236,8 @@ jobs:
           export CLIENT_URL=http://localhost:5173
           export SMTP_USER=ci@agrimove.test
           export SMTP_PASS=ci_password
+          export SMTP_HOST=localhost
+          export SMTP_PORT=1025
           export CLOUDINARY_CLOUD_NAME=test_cloud
           export CLOUDINARY_API_KEY=test_key
           export CLOUDINARY_API_SECRET=test_secret
@@ -318,31 +259,18 @@ jobs:
             sleep 2
           done
 
-          # Verify /health endpoint
+          # /ready must verify PostgreSQL connectivity (SELECT 1) — Phase 2
           curl -sf http://localhost:5000/health || (echo "FAIL: /health" && kill $SERVER_PID && exit 1)
-
-          # Verify /ready endpoint
-          curl -sf http://localhost:5000/ready || (echo "FAIL: /ready" && kill $SERVER_PID && exit 1)
-
-          # Verify API info endpoint
-          curl -sf http://localhost:5000/api/v1 || (echo "FAIL: /api/v1" && kill $SERVER_PID && exit 1)
+          curl -sf http://localhost:5000/ready  || (echo "FAIL: /ready"  && kill $SERVER_PID && exit 1)
+          curl -sf http://localhost:5000/api/v1 || (echo "FAIL: /api/v1"  && kill $SERVER_PID && exit 1)
 
           echo "All startup checks passed!"
           kill $SERVER_PID
 
 # ─── Required GitHub Secrets ─────────────────────────────────────────────────
-# The following secrets must be configured in GitHub repository settings
-# (Settings > Secrets and variables > Actions) for production deployments:
-#
-# Staging/Production deployment jobs (not included here — project-specific):
-#   PRODUCTION_MONGODB_URI      — Atlas connection string
-#   PRODUCTION_JWT_ACCESS_SECRET
-#   PRODUCTION_JWT_REFRESH_SECRET
-#   PRODUCTION_CLOUDINARY_CLOUD_NAME
-#   PRODUCTION_CLOUDINARY_API_KEY
-#   PRODUCTION_CLOUDINARY_API_SECRET
-#   PRODUCTION_SMTP_USER
-#   PRODUCTION_SMTP_PASS
-#
-# NOTE: CI tests above use ONLY test-safe values hardcoded in the job env
-# (not real production secrets). Production secrets are never used in CI tests.
+# CI uses ONLY the test-safe values declared in this file (env block and the
+# startup job). Production secrets (JWT keys, SMTP, Cloudinary, PG credentials)
+# must be configured in GitHub repository settings and are never used in CI:
+#   PRODUCTION_DATABASE_URL / PG_*    — production PostgreSQL connection
+#   PRODUCTION_JWT_ACCESS_SECRET / PRODUCTION_JWT_REFRESH_SECRET
+#   PRODUCTION_CLOUDINARY_* / PRODUCTION_SMTP_*

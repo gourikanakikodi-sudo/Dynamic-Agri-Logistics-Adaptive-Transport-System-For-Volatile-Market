@@ -29,6 +29,7 @@ const {
 const trackingRoutes = require('../modules/tracking/tracking.routes');
 const invoiceRoutes = require('../modules/invoices/invoice.routes');
 const analyticsRoutes = require('../modules/analytics/analytics.routes');
+const { router: pricingRoutes } = require('../modules/pricing/pricing.routes');
 
 const router = Router();
 
@@ -54,6 +55,7 @@ router.get('/', (_req, res) => {
       tracking:         '/api/v1/tracking',
       invoices:         '/api/v1/invoices',
       analytics:        '/api/v1/admin/analytics/summary',
+      pricing:          '/api/v1/admin/pricing/rules',
     },
     // Sprint-grouped alias — used by test-sprint4.js
     sprints: {
@@ -104,5 +106,8 @@ router.use('/tracking', trackingRoutes);
 // Admin analytics and invoicing
 router.use('/invoices', invoiceRoutes);
 router.use('/admin/analytics', analyticsRoutes);
+
+// ─── Phase 5: Adaptive pricing (admin configuration) ─────────────────────────
+router.use('/admin/pricing', pricingRoutes);
 
 module.exports = router;

@@ -11,7 +11,8 @@
  */
 const ratingScore = (avgRating, ratingCount) => {
   if (!ratingCount || ratingCount === 0) { return 60; } // Neutral for new providers
-  return Math.round((avgRating / 5) * 100);
+  const clamped = Math.min(5, Math.max(0, avgRating || 0));
+  return Math.round((clamped / 5) * 100);
 };
 
 module.exports = { ratingScore };

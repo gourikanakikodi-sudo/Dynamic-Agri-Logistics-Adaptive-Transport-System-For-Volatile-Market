@@ -28,6 +28,17 @@ const logger = require('../../config/logger');
 const {
   sendPushNotification,
 } = require('../notifications/notification.service');
+const DisruptionService = require('../../services/disruptionService');
+
+/* ─── reportDisruption (Phase 6) ─────────────────────────────── */
+
+const reportDisruption = async (tripId, payload, actor) =>
+  DisruptionService.reportDisruption(tripId, payload, actor);
+
+/* ─── listReassignmentOptions (Phase 6) ──────────────────────── */
+
+const listReassignmentOptions = async (tripId, actor) =>
+  DisruptionService.listReassignmentOptions(tripId, actor);
 
 /* ─── createTrip ─────────────────────────────────────────────── */
 
@@ -157,8 +168,7 @@ const createTrip = async (bookingId, driverId, actor, io) => {
     });
   }
 
-  AuditLog.log({
-    eventType: AUDIT_EVENTS.DRIVER_ASSIGNED,
+  await AuditLog.log({ eventType: AUDIT_EVENTS.TRIP_CREATED,
     actorId: actor._id,
     actorRole: actor.role,
     targetId: trip._id || trip.id,
@@ -616,4 +626,6 @@ module.exports = {
   getTripById,
   listTrips,
   confirmDelivery,
+  reportDisruption,
+  listReassignmentOptions,
 };

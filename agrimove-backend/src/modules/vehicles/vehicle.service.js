@@ -27,6 +27,8 @@ const { AUDIT_EVENTS } = require('../../constants/auditEvents.constants');
 const { VEHICLE_VALID_TRANSITIONS } = require('../../constants/vehicleStatus.constants');
 const { ROLES } = require('../../constants/roles.constants');
 const logger = require('../../config/logger');
+const TripRepo = require('../../db/repositories/trip.repository');
+const DisruptionService = require('../../services/disruptionService');
 
 // ─── Helper: resolve verified provider ───────────────────────────────────────
 
@@ -204,6 +206,46 @@ const updateVehicleStatus = async (vehicleId, newStatus, actor) => {
     metadata:    { previousStatus, newStatus },
     ipAddress:   actor._ipAddress,
   });
+
+  // ── Adaptive reassignment hook (Phase 6) ───────────────────────────────────
+  // When a vehicle leaves the available pool while still carrying active
+  // trips, each affected trip is handed to the matching engine for an
+  // automatic replacement. Failures are audited by the disruption service and
+  // never block the status change the provider asked for.
+  if (['MAINTENANCE', 'INACTIVE'].includes(newStatus)) {
+    const reassignments = [];
+    try {
+      const activeTrips = await TripRepo.findActiveByVehicleId(vehicleId);
+      for (const activeTrip of activeTrips) {
+        try {
+          const outcome = await DisruptionService.attemptReassignment(activeTrip, {
+            type: 'VEHICLE_UNAVAILABLE',
+            reason: `Vehicle marked ${newStatus} by ${actor.email}`,
+          });
+          reassignments.push({
+            tripId: String(activeTrip.id || activeTrip._id),
+            reassigned: true,
+            replacementVehicleId: outcome.replacement.vehicleId,
+          });
+        } catch (reassignErr) {
+          logger.error(
+            `Auto-reassignment failed for trip ${activeTrip.id || activeTrip._id}: ${reassignErr.message}`
+          );
+          reassignments.push({
+            tripId: String(activeTrip.id || activeTrip._id),
+            reassigned: false,
+            error: reassignErr.message,
+          });
+        }
+      }
+    } catch (lookupErr) {
+      logger.error(`Active-trip lookup failed for vehicle ${vehicleId}: ${lookupErr.message}`);
+    }
+
+    if (reassignments.length > 0) {
+      return { ...updated, reassignments };
+    }
+  }
 
   return updated;
 };
