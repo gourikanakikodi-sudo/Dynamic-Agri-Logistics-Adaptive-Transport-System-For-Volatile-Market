@@ -33,7 +33,16 @@ const zPassword = z
 const zPhone = z
   .string({ required_error: 'Phone number is required' })
   .trim()
-  .regex(/^[6-9]\d{9}$/, 'Please provide a valid 10-digit Indian mobile number');
+  .transform((phone) => {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) {return digits.slice(2);}
+    if (digits.length === 11 && digits.startsWith('0')) {return digits.slice(1);}
+    return digits;
+  })
+  .refine(
+    (phone) => /^[6-9]\d{9}$/.test(phone),
+    'Please provide a valid 10-digit Indian mobile number'
+  );
 
 const zFullName = z
   .string({ required_error: 'Full name is required' })

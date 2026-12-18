@@ -147,6 +147,12 @@ const listDrivers = async (query, requestingUser) => {
 const getMyDrivers = async (actorUserId, query) => {
   const provider = await ProviderRepo.findByUserId(actorUserId);
   assertExists(provider, 'Provider profile');
+  if (provider.verificationStatus !== 'VERIFIED' || !provider.isActive) {
+    throw new ApiError(
+      HTTP_STATUS.FORBIDDEN,
+      'Your provider profile must be verified and active before viewing its drivers.'
+    );
+  }
 
   const { page = 1, limit = 20, availability } = query;
 

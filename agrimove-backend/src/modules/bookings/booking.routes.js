@@ -9,10 +9,13 @@ const { createBookingSchema, reasonSchema, listBookingsQuerySchema } = require('
 const { ROLES }    = require('../../constants/roles.constants');
 
 const FARMER_ROLES   = [ROLES.FARMER, ROLES.BUYER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
-const PROVIDER_ROLES = [ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN];
+const PROVIDER_ROLES = [ROLES.LOGISTICS_PROVIDER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
 
 const router = Router();
 router.use(authenticate);
+const operations = require('./agentOperations');
+router.get('/operations', authorize(ROLES.AGENT), operations.read);
+router.post('/:id/operations', authorize(ROLES.AGENT), operations.update);
 
 router.post('/',    authorize(...FARMER_ROLES),   validate(createBookingSchema), ctrl.createBooking);
 router.get('/',     validate(listBookingsQuerySchema, 'query'), ctrl.listBookings);

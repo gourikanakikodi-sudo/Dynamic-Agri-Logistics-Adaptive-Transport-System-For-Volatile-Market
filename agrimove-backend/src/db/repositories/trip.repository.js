@@ -13,7 +13,7 @@ const { pgPool } = require('../../config/postgres');
 
 const COLS = `
   id, booking_id, request_id, vehicle_id, driver_id, provider_id, farmer_id,
-  status,
+  status, workflow_stage,
   accepted_at, started_at, delivered_at, cancelled_at,
   cancellation_reason, delivery_notes, proof_document_url,
   delivery_confirmed_by, delivery_confirmed_at,
@@ -23,7 +23,7 @@ const COLS = `
 
 // ─── Row mapper ───────────────────────────────────────────────────────────────
 
-const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRow) => {
+const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRow, requestRow) => {
   if (!row) {return null;}
 
   const trip = {
@@ -36,6 +36,7 @@ const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRo
     providerId: row.provider_id,
     farmerId:   row.farmer_id,
     status:     row.status,
+    workflowStage: row.workflow_stage,
     acceptedAt:  row.accepted_at,
     startedAt:   row.started_at,
     deliveredAt: row.delivered_at,
@@ -78,6 +79,8 @@ const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRo
       id:            driverRow.id,
       licenseNumber: driverRow.license_number,
       userId:        driverRow.user_id,
+      fullName:      driverRow.full_name,
+      phone:         driverRow.phone,
     };
   }
 
@@ -95,6 +98,25 @@ const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRo
       _id: providerRow.id,
       id: providerRow.id,
       companyName: providerRow.company_name,
+    };
+  }
+
+  if (requestRow) {
+    trip.requestId = {
+      _id: requestRow.id,
+      id: requestRow.id,
+      cropName: requestRow.crop_name,
+      quantityTonnes: parseFloat(requestRow.quantity_tonnes) || 0,
+      pickupLocation: {
+        address: requestRow.pickup_address,
+        city: requestRow.pickup_city,
+        state: requestRow.pickup_state,
+      },
+      destination: {
+        address: requestRow.destination_address,
+        city: requestRow.destination_city,
+        state: requestRow.destination_state,
+      },
     };
   }
 
@@ -122,7 +144,11 @@ const getVehicleRow = async (id) => {
 const getDriverRow = async (id) => {
   if (!id) {return null;}
   const { rows } = await pgPool.query(
-    'SELECT id, license_number, user_id FROM drivers WHERE id = $1 LIMIT 1', [id]
+    `SELECT d.id, d.license_number, d.user_id, u.full_name, u.phone
+     FROM drivers d
+     LEFT JOIN users u ON u.id = d.user_id
+     WHERE d.id = $1 LIMIT 1`,
+    [id]
   );
   return rows[0] || null;
 };
@@ -145,22 +171,41 @@ const getFarmerRow = async (id) => {
   return rows[0] || null;
 };
 
+const getRequestRow = async (id) => {
+  if (!id) {return null;}
+  const { rows } = await pgPool.query(
+    `SELECT id, crop_name, quantity_tonnes,
+            pickup_address, pickup_city, pickup_state,
+            destination_address, destination_city, destination_state
+     FROM transport_requests WHERE id = $1 LIMIT 1`,
+    [id]
+  );
+  return rows[0] || null;
+};
+
 const isUUID = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
-const findById = async (id, { withBooking = false, withVehicle = false, withDriver = false, withFarmer = false } = {}) => {
+const findById = async (id, {
+  withBooking = false,
+  withVehicle = false,
+  withDriver = false,
+  withFarmer = false,
+  withRequest = false,
+} = {}) => {
   if (!id || !isUUID(String(id))) {return null;}
   const { rows } = await pgPool.query(
     `SELECT ${COLS} FROM trips WHERE id = $1 LIMIT 1`, [id]
   );
   if (!rows[0]) {return null;}
   const row = rows[0];
-  const [bookingRow, vehicleRow, driverRow, farmerRow] = await Promise.all([
+  const [bookingRow, vehicleRow, driverRow, farmerRow, requestRow] = await Promise.all([
     withBooking ? getBookingRow(row.booking_id) : Promise.resolve(null),
     withVehicle ? getVehicleRow(row.vehicle_id) : Promise.resolve(null),
     withDriver  ? getDriverRow(row.driver_id)   : Promise.resolve(null),
     withFarmer  ? getFarmerRow(row.farmer_id)   : Promise.resolve(null),
+    withRequest ? getRequestRow(row.request_id) : Promise.resolve(null),
   ]);
-  return rowToTrip(row, bookingRow, vehicleRow, driverRow, farmerRow);
+  return rowToTrip(row, bookingRow, vehicleRow, driverRow, farmerRow, null, requestRow);
 };
 
 /** Check whether a booking already has a trip (unique constraint). */
@@ -218,7 +263,10 @@ const list = async ({
         (async () => {
           if (!row.request_id) {return null;}
           const { rows: rr } = await pgPool.query(
-            'SELECT id, crop_name, quantity_tonnes FROM transport_requests WHERE id = $1 LIMIT 1',
+            `SELECT id, crop_name, quantity_tonnes,
+                    pickup_address, pickup_city, pickup_state,
+                    destination_address, destination_city, destination_state
+             FROM transport_requests WHERE id = $1 LIMIT 1`,
             [row.request_id]
           );
           return rr[0] || null;
@@ -232,6 +280,16 @@ const list = async ({
           id:            requestRow.id,
           cropName:      requestRow.crop_name,
           quantityTonnes: parseFloat(requestRow.quantity_tonnes) || 0,
+          pickupLocation: {
+            address: requestRow.pickup_address,
+            city: requestRow.pickup_city,
+            state: requestRow.pickup_state,
+          },
+          destination: {
+            address: requestRow.destination_address,
+            city: requestRow.destination_city,
+            state: requestRow.destination_state,
+          },
         };
       }
       return t;
@@ -283,6 +341,7 @@ const updateById = async (id, fields) => {
     deliveryConfirmationNotes: 'delivery_confirmation_notes',
     deliveryProofUrl:          'delivery_proof_url',
     deliveryIsConfirmed:       'delivery_is_confirmed',
+    workflowStage:             'workflow_stage',
   };
 
   const setClauses = [];

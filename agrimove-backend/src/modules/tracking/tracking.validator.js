@@ -1,7 +1,7 @@
 'use strict';
 
 const { z } = require('zod');
-const { zObjectId, zPaginationQuery } = require('../../utils/zodSchemas');
+const { zPaginationQuery } = require('../../utils/zodSchemas');
 const {
   ALL_TRACKING_EVENT_TYPES,
 } = require('../../constants/trackingStatus.constants');
@@ -10,16 +10,31 @@ const {
 
 const zLatitude  = z.coerce.number().min(-90,  'Latitude must be ≥ -90').max(90,  'Latitude must be ≤ 90');
 const zLongitude = z.coerce.number().min(-180, 'Longitude must be ≥ -180').max(180, 'Longitude must be ≤ 180');
+const zUUID = z.string().regex(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  'Invalid UUID format'
+);
 
 const zLocation = z.object({
-  latitude:  zLatitude,
-  longitude: zLongitude,
+  latitude:  zLatitude.optional(),
+  longitude: zLongitude.optional(),
   address:   z.string().trim().max(300).optional(),
-}).strict().optional();
+}).strict().refine(
+  (location) =>
+    (location.latitude === undefined) === (location.longitude === undefined) ||
+    (location.latitude !== undefined && location.longitude !== undefined),
+  'Latitude and longitude must be provided together'
+).refine(
+  (location) =>
+    location.latitude !== undefined ||
+    location.longitude !== undefined ||
+    Boolean(location.address),
+  'Location must include coordinates or an address'
+).optional();
 
 // ─── POST /tracking ───────────────────────────────────────────────────────────
 const createTrackingEventSchema = z.object({
-  tripId:    zObjectId,
+  tripId:    zUUID,
   eventType: z.enum(ALL_TRACKING_EVENT_TYPES, {
     required_error:     'eventType is required',
     invalid_type_error: `eventType must be one of: ${ALL_TRACKING_EVENT_TYPES.join(', ')}`,
@@ -41,9 +56,9 @@ const updateTrackingEventSchema = z.object({
 
 // ─── GET /tracking (list query) ───────────────────────────────────────────────
 const listTrackingQuerySchema = zPaginationQuery.extend({
-  tripId:     zObjectId.optional(),
-  farmerId:   zObjectId.optional(),
-  providerId: zObjectId.optional(),
+  tripId:     zUUID.optional(),
+  farmerId:   zUUID.optional(),
+  providerId: zUUID.optional(),
   eventType:  z.enum(ALL_TRACKING_EVENT_TYPES).optional(),
 });
 

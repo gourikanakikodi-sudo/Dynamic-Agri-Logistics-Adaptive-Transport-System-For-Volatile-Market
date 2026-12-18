@@ -1,23 +1,23 @@
-'use strict';
+﻿'use strict';
 
 /**
- * Auth Service — PostgreSQL implementation (Step 5C)
+ * Auth Service â€” PostgreSQL implementation (Step 5C)
  *
  * All authentication business logic is preserved exactly.
  * MongoDB/Mongoose User model replaced with UserRepository (parameterized SQL).
  *
  * Methods:
- *   register()          → Create account, send verification OTP
- *   verifyEmail()       → Verify OTP, activate account, send welcome email
- *   resendOTP()         → Regenerate and resend verification OTP
- *   login()             → Validate credentials, issue token pair
- *   refreshTokens()     → Rotate refresh token, issue new token pair
- *   logout()            → Invalidate single session refresh token
- *   logoutAll()         → Invalidate all refresh tokens (all devices)
- *   getCurrentUser()    → Return sanitized current user document
- *   forgotPassword()    → Generate and send password reset OTP
- *   resetPassword()     → Verify OTP, update password, invalidate all tokens
- *   changePassword()    → Verify current password, update to new password
+ *   register()          â†’ Create account, send verification OTP
+ *   verifyEmail()       â†’ Verify OTP, activate account, send welcome email
+ *   resendOTP()         â†’ Regenerate and resend verification OTP
+ *   login()             â†’ Validate credentials, issue token pair
+ *   refreshTokens()     â†’ Rotate refresh token, issue new token pair
+ *   logout()            â†’ Invalidate single session refresh token
+ *   logoutAll()         â†’ Invalidate all refresh tokens (all devices)
+ *   getCurrentUser()    â†’ Return sanitized current user document
+ *   forgotPassword()    â†’ Generate and send password reset OTP
+ *   resetPassword()     â†’ Verify OTP, update password, invalidate all tokens
+ *   changePassword()    â†’ Verify current password, update to new password
  */
 
 const bcrypt   = require('bcryptjs');
@@ -34,17 +34,17 @@ const {
 const logger = require('../../config/logger');
 const config  = require('../../config/env');
 
-// ─── OTP helpers ──────────────────────────────────────────────────────────────
+// â”€â”€â”€ OTP helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const isOTPLocked = (otpLockedUntil) =>
   otpLockedUntil !== null &&
   otpLockedUntil !== undefined &&
   new Date() < new Date(otpLockedUntil);
 
-// ─── register ─────────────────────────────────────────────────────────────────
+// â”€â”€â”€ register â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const register = async ({ fullName, email, phone, password, role }) => {
-  // ── Duplicate checks ────────────────────────────────────────────────────────
+  // â”€â”€ Duplicate checks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const existingByEmail = await UserRepo.findByEmail(email, { withOTP: true });
   if (existingByEmail) {
     if (existingByEmail.isEmailVerified) {
@@ -73,15 +73,15 @@ const register = async ({ fullName, email, phone, password, role }) => {
     throw new ApiError(HTTP_STATUS.CONFLICT, 'An account with this phone number already exists.');
   }
 
-  // ── Hash password ────────────────────────────────────────────────────────────
+  // â”€â”€ Hash password â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const passwordHash = await bcrypt.hash(password, config.bcrypt.saltRounds);
 
-  // ── Generate OTP ─────────────────────────────────────────────────────────────
+  // â”€â”€ Generate OTP â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const otp       = generateOTP();
   const hashedOTP = await hashOTP(otp);
   const otpExpiry = getOTPExpiry();
 
-  // ── Persist ──────────────────────────────────────────────────────────────────
+  // â”€â”€ Persist â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const user = await UserRepo.create({
     fullName,
     email,
@@ -94,7 +94,7 @@ const register = async ({ fullName, email, phone, password, role }) => {
     emailOtpExpiry:  otpExpiry,
   });
 
-  // ── Send verification email (fire-and-forget) ─────────────────────────────
+  // â”€â”€ Send verification email (fire-and-forget) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const emailResult = await sendVerificationEmail(email, fullName, otp);
   if (!emailResult.success) {
     throw new ApiError(
@@ -107,7 +107,7 @@ const register = async ({ fullName, email, phone, password, role }) => {
   return { user: user.toSafeObject(), verificationEmailSent: true };
 };
 
-// ─── verifyEmail ──────────────────────────────────────────────────────────────
+// â”€â”€â”€ verifyEmail â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const verifyEmail = async ({ email, otp }) => {
   const user = await UserRepo.findByEmail(email, { withOTP: true });
@@ -123,7 +123,7 @@ const verifyEmail = async ({ email, otp }) => {
   if (isOTPLocked(user.otpLockedUntil)) {
     const remainingMs  = new Date(user.otpLockedUntil) - new Date();
     const remainingMin = Math.ceil(remainingMs / 60000);
-    logger.warn(`[SECURITY] OTP verification blocked — account locked | user: ${user._id} | remaining: ${remainingMin}m`);
+    logger.warn(`[SECURITY] OTP verification blocked â€” account locked | user: ${user._id} | remaining: ${remainingMin}m`);
     throw new ApiError(
       HTTP_STATUS.TOO_MANY_REQUESTS,
       `Too many failed attempts. Please wait ${remainingMin} minute(s) before trying again.`
@@ -144,7 +144,7 @@ const verifyEmail = async ({ email, otp }) => {
     const maxAttempts = config.otp.maxAttempts;
 
     if (newAttempts >= maxAttempts) {
-      logger.warn(`[SECURITY] OTP brute-force threshold reached — account locked | user: ${user._id}`);
+      logger.warn(`[SECURITY] OTP brute-force threshold reached â€” account locked | user: ${user._id}`);
       throw new ApiError(
         HTTP_STATUS.TOO_MANY_REQUESTS,
         `Too many failed attempts. Your account is temporarily locked for ${config.otp.lockMinutes} minute(s).`
@@ -156,7 +156,7 @@ const verifyEmail = async ({ email, otp }) => {
     );
   }
 
-  // OTP valid — activate account
+  // OTP valid â€” activate account
   const activatedUser = await UserRepo.activateAndLogin(user._id);
 
   // Issue token pair
@@ -177,7 +177,7 @@ const verifyEmail = async ({ email, otp }) => {
   };
 };
 
-// ─── resendOTP ────────────────────────────────────────────────────────────────
+// â”€â”€â”€ resendOTP â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const resendOTP = async ({ email }) => {
   const user = await UserRepo.findByEmail(email, { withOTP: true });
@@ -223,13 +223,14 @@ const resendOTP = async ({ email }) => {
   logger.info(`OTP resent to: ${email}`);
 };
 
-// ─── login ────────────────────────────────────────────────────────────────────
+// â”€â”€â”€ login â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-const login = async ({ email, password }) => {
+const login = async ({ email, phone, password }) => {
   const INVALID_CREDENTIALS_MSG = 'Invalid email or password.';
 
-  const user = await UserRepo.findByEmail(email, { withPassword: true });
-
+  const user = phone
+    ? await UserRepo.findByPhone(phone.replace(/^\+91/, ''), { withPassword: true })
+    : await UserRepo.findByEmail(email, { withPassword: true });
   if (!user) {
     throw new ApiError(HTTP_STATUS.UNAUTHORIZED, INVALID_CREDENTIALS_MSG);
   }
@@ -269,7 +270,7 @@ const login = async ({ email, password }) => {
   };
 };
 
-// ─── refreshTokens ────────────────────────────────────────────────────────────
+// â”€â”€â”€ refreshTokens â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const refreshTokens = async (incomingRefreshToken) => {
   if (!incomingRefreshToken) {
@@ -297,7 +298,7 @@ const refreshTokens = async (incomingRefreshToken) => {
   }
 
   if (!matchRow) {
-    // Token reuse detected — clear all sessions
+    // Token reuse detected â€” clear all sessions
     logger.warn(`[SECURITY] Refresh token reuse detected for user ${user._id}. Clearing all sessions.`);
     await UserRepo.clearAllRefreshTokens(user._id);
     throw new ApiError(
@@ -318,11 +319,11 @@ const refreshTokens = async (incomingRefreshToken) => {
   return { accessToken, refreshToken: newRefreshToken };
 };
 
-// ─── logout ───────────────────────────────────────────────────────────────────
+// â”€â”€â”€ logout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const logout = async (userId, incomingRefreshToken) => {
   if (!incomingRefreshToken) {
-    // No cookie — nothing to revoke, still succeeds
+    // No cookie â€” nothing to revoke, still succeeds
     logger.info(`User logged out (no cookie): ${userId}`);
     return;
   }
@@ -339,26 +340,26 @@ const logout = async (userId, incomingRefreshToken) => {
   logger.info(`User logged out: ${userId}`);
 };
 
-// ─── logoutAll ────────────────────────────────────────────────────────────────
+// â”€â”€â”€ logoutAll â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const logoutAll = async (userId) => {
   await UserRepo.clearAllRefreshTokens(userId);
   logger.info(`All sessions terminated for user: ${userId}`);
 };
 
-// ─── getCurrentUser ───────────────────────────────────────────────────────────
+// â”€â”€â”€ getCurrentUser â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const getCurrentUser = (user) => {
   const { toSafeUser } = require('../../utils/safeUser');
   return toSafeUser(user);
 };
 
-// ─── forgotPassword ───────────────────────────────────────────────────────────
+// â”€â”€â”€ forgotPassword â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const forgotPassword = async ({ email }) => {
   const user = await UserRepo.findByEmail(email, { withPasswordOTP: true });
 
-  // Return silently if not found or not verified — prevents email enumeration
+  // Return silently if not found or not verified â€” prevents email enumeration
   if (!user || !user.isEmailVerified) {return;}
 
   // Anti-spam: only allow new OTP if existing one has expired
@@ -390,7 +391,7 @@ const forgotPassword = async ({ email }) => {
   logger.info(`Password reset OTP sent to: ${email}`);
 };
 
-// ─── resetPassword ────────────────────────────────────────────────────────────
+// â”€â”€â”€ resetPassword â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const resetPassword = async ({ email, otp, newPassword }) => {
   const user = await UserRepo.findByEmail(email, { withPasswordOTP: true });
@@ -405,7 +406,7 @@ const resetPassword = async ({ email, otp, newPassword }) => {
   if (isOTPLocked(user.otpLockedUntil)) {
     const remainingMs  = new Date(user.otpLockedUntil) - new Date();
     const remainingMin = Math.ceil(remainingMs / 60000);
-    logger.warn(`[SECURITY] Password reset OTP blocked — account locked | user: ${user._id} | remaining: ${remainingMin}m`);
+    logger.warn(`[SECURITY] Password reset OTP blocked â€” account locked | user: ${user._id} | remaining: ${remainingMin}m`);
     throw new ApiError(
       HTTP_STATUS.TOO_MANY_REQUESTS,
       `Too many failed attempts. Please wait ${remainingMin} minute(s) before trying again.`
@@ -423,7 +424,7 @@ const resetPassword = async ({ email, otp, newPassword }) => {
     const maxAttempts = config.otp.maxAttempts;
 
     if (newAttempts >= maxAttempts) {
-      logger.warn(`[SECURITY] Password reset OTP brute-force threshold reached — account locked | user: ${user._id}`);
+      logger.warn(`[SECURITY] Password reset OTP brute-force threshold reached â€” account locked | user: ${user._id}`);
       throw new ApiError(
         HTTP_STATUS.TOO_MANY_REQUESTS,
         `Too many failed attempts. Your account is temporarily locked for ${config.otp.lockMinutes} minute(s).`
@@ -435,14 +436,14 @@ const resetPassword = async ({ email, otp, newPassword }) => {
     );
   }
 
-  // Valid — update password, clear everything, revoke all sessions
+  // Valid â€” update password, clear everything, revoke all sessions
   const newPasswordHash = await bcrypt.hash(newPassword, config.bcrypt.saltRounds);
   await UserRepo.setNewPassword(user._id, newPasswordHash);
 
   logger.info(`Password reset successful for: ${email}`);
 };
 
-// ─── changePassword ───────────────────────────────────────────────────────────
+// â”€â”€â”€ changePassword â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const changePassword = async (userId, { currentPassword, newPassword }) => {
   const user = await UserRepo.findById(userId, { withPassword: true });
@@ -474,6 +475,7 @@ module.exports = {
   forgotPassword,
   resetPassword,
   changePassword,
-  // Exported for testing — internal helpers still usable
+  // Exported for testing â€” internal helpers still usable
   _isOTPLocked: isOTPLocked,
 };
+

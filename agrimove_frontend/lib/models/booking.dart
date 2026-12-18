@@ -1,65 +1,115 @@
-class Booking {
+class TransportBooking {
   final String id;
-  final String? requestId;
-  final String? vehicleId;
-  final String? providerId;
-  final String? companyName;
-  final String? vehicleType;
-  final String? registrationNumber;
-  final double? matchingScore;
-  final double? estimatedCost;
-  final String? matchingMode;
+  final String requesterId;
+  final String? requesterName;
+  final String? cropListingId;
+  final String? cropName;
+  final String origin;
+  final String destination;
+  final String? targetDeliveryDate;
+  final double totalWeightKg;
+  final String vehicleTypeRequired;
+  final double estimatedCost;
   final String status;
-  final String? rejectionReason;
-  final String? cancellationReason;
-  final String? tripId;
-  final DateTime createdAt;
+  final String? driverId;
+  final String? driverName;
+  final String? vehicleId;
+  final String? vehiclePlate;
 
-  const Booking({
+  TransportBooking({
     required this.id,
-    this.requestId,
-    this.vehicleId,
-    this.providerId,
-    this.companyName,
-    this.vehicleType,
-    this.registrationNumber,
-    this.matchingScore,
-    this.estimatedCost,
-    this.matchingMode,
+    required this.requesterId,
+    this.requesterName,
+    this.cropListingId,
+    this.cropName,
+    required this.origin,
+    required this.destination,
+    this.targetDeliveryDate,
+    required this.totalWeightKg,
+    required this.vehicleTypeRequired,
+    required this.estimatedCost,
     required this.status,
-    this.rejectionReason,
-    this.cancellationReason,
-    this.tripId,
-    required this.createdAt,
+    this.driverId,
+    this.driverName,
+    this.vehicleId,
+    this.vehiclePlate,
   });
 
-  factory Booking.fromJson(Map<String, dynamic> j) {
-    final vehicle = j['vehicleId'] as Map<String, dynamic>?;
-    final provider = j['providerId'] as Map<String, dynamic>?;
-    return Booking(
-      id: j['_id']?.toString() ?? '',
-      requestId: _id(j['requestId']),
-      vehicleId: _id(j['vehicleId']),
-      providerId: _id(j['providerId']),
-      companyName: provider?['companyName']?.toString(),
-      vehicleType: vehicle?['vehicleType']?.toString(),
-      registrationNumber: vehicle?['registrationNumber']?.toString(),
-      matchingScore: (j['matchingScore'] as num?)?.toDouble(),
-      estimatedCost: (j['estimatedCost'] as num?)?.toDouble(),
-      matchingMode: j['matchingMode']?.toString(),
-      status: j['status']?.toString() ?? '',
-      rejectionReason: j['rejectionReason']?.toString(),
-      cancellationReason: j['cancellationReason']?.toString(),
-      tripId: j['tripId']?.toString(),
-      createdAt:
-          DateTime.tryParse(j['createdAt']?.toString() ?? '') ?? DateTime.now(),
+  factory TransportBooking.fromJson(Map<String, dynamic> json) {
+    final request = json['requestId'] is Map<String, dynamic>
+        ? json['requestId'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final farmer = json['farmerId'] is Map<String, dynamic>
+        ? json['farmerId'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final vehicle = json['vehicleId'] is Map<String, dynamic>
+        ? json['vehicleId'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final pickup = request['pickupLocation'] is Map<String, dynamic>
+        ? request['pickupLocation'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final destinationData = request['destination'] is Map<String, dynamic>
+        ? request['destination'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final backendStatus = (json['status'] ?? 'REQUESTED').toString();
+    final status = switch (backendStatus.toUpperCase()) {
+      'CONFIRMED' => 'ACCEPTED',
+      'COMPLETED' => 'DELIVERED',
+      _ => backendStatus,
+    };
+    return TransportBooking(
+      id: json['id'] ?? json['_id'] ?? '',
+      requesterId: json['requesterId'] ??
+          farmer['id'] ??
+          farmer['_id'] ??
+          json['farmerId'] ??
+          '',
+      requesterName: json['requesterName'] ?? farmer['fullName'],
+      cropListingId: json['cropListingId'],
+      cropName: json['cropName'] ?? request['cropName'],
+      origin:
+          json['origin'] ?? json['pickupLocation'] ?? pickup['address'] ?? '',
+      destination: json['destination'] ??
+          json['destinationLocation'] ??
+          destinationData['address'] ??
+          '',
+      targetDeliveryDate: json['targetDeliveryDate'],
+      totalWeightKg: (json['totalWeightKg'] as num?)?.toDouble() ??
+          (json['estimatedWeight'] as num?)?.toDouble() ??
+          ((request['quantityTonnes'] as num?)?.toDouble() ?? 0.0) * 1000,
+      vehicleTypeRequired: json['vehicleTypeRequired'] ??
+          json['requiredVehicleType'] ??
+          vehicle['vehicleType'] ??
+          '',
+      estimatedCost: (json['estimatedCost'] as num?)?.toDouble() ??
+          (json['estimatedPrice'] as num?)?.toDouble() ??
+          0.0,
+      status: status,
+      driverId: json['driverId'],
+      driverName: json['driverName'],
+      vehicleId: vehicle['id'] ?? vehicle['_id'] ?? json['vehicleId'],
+      vehiclePlate: json['vehiclePlate'] ?? vehicle['registrationNumber'],
     );
   }
 
-  static String? _id(dynamic v) {
-    if (v == null) return null;
-    if (v is String) return v;
-    if (v is Map) return v['_id']?.toString();
-    return null;
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'requesterId': requesterId,
+      'requesterName': requesterName,
+      'cropListingId': cropListingId,
+      'cropName': cropName,
+      'origin': origin,
+      'destination': destination,
+      'targetDeliveryDate': targetDeliveryDate,
+      'totalWeightKg': totalWeightKg,
+      'vehicleTypeRequired': vehicleTypeRequired,
+      'estimatedCost': estimatedCost,
+      'status': status,
+      'driverId': driverId,
+      'driverName': driverName,
+      'vehicleId': vehicleId,
+      'vehiclePlate': vehiclePlate,
+    };
   }
 }

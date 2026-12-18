@@ -95,6 +95,11 @@ async function _requireTripAccess(tripId, actor) {
   // Farmer / Buyer
   if (str(trip.farmerId) === str(actor._id)) { return trip; }
 
+  if (actor.role === ROLES.AGENT) {
+    const lp = await ProviderRepo.findByUserId(actor._id);
+    if (lp?.isActive && lp.verificationStatus === 'VERIFIED' &&
+        str(trip.providerId) === str(lp._id || lp.id)) { return trip; }
+  }
   // Logistics Provider
   if (actor.role === ROLES.LOGISTICS_PROVIDER) {
     const lp = await ProviderRepo.findByUserId(actor._id);

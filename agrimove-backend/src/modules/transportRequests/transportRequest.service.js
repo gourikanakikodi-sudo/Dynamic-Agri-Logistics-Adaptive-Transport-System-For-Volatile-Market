@@ -21,6 +21,7 @@ const { ADMIN_ROLES, ROLES } = require('../../constants/roles.constants');
 
 const { calculateFare } = require('../../services/pricingService');
 const { getRoadDistanceKm } = require('../../services/routeDistanceService');
+const { pgPool } = require('../../config/postgres');
 
 /**
  * Calculate a fare estimate.
@@ -56,11 +57,19 @@ const getTransportQuote = async (data) => {
     );
   }
 
+  const { rows } = await pgPool.query(
+    `SELECT value FROM pricing_config
+     WHERE key = 'BASE_TRANSPORT_TARIFF_PER_KM'
+     LIMIT 1`
+  );
+  const configuredRate = rows.length > 0 ? Number(rows[0].value) : undefined;
+
   return {
     ...calculateFare(
       route.distanceKm,
       data.preferredVehicleType,
-      data.quantityTonnes
+      data.quantityTonnes,
+      configuredRate
     ),
     estimatedDuration: route.duration,
   };

@@ -19,6 +19,11 @@ const {
   TRIP_STATUS,
   TRIP_VALID_TRANSITIONS,
 } = require('../../constants/tripStatus.constants');
+const {
+  WORKFLOW_STAGE_TO_TRIP_STATUS,
+  getDefaultWorkflowStage,
+  isNextWorkflowStage,
+} = require('../../constants/tripWorkflow.constants');
 
 const { BOOKING_STATUS } = require('../../constants/bookingStatus.constants');
 const { REQUEST_STATUS } = require('../../constants/requestStatus.constants');
@@ -29,9 +34,21 @@ const {
   sendPushNotification,
 } = require('../notifications/notification.service');
 
+const findAgentProvider = async (userId) => {
+  const provider = await ProviderRepo.findByUserId(userId);
+  return provider?.verificationStatus === 'VERIFIED' && provider.isActive
+    ? provider
+    : null;
+};
+
 /* ─── createTrip ─────────────────────────────────────────────── */
 
 const createTrip = async (bookingId, driverId, actor, io) => {
+  if (actor.role === ROLES.AGENT) {
+    const { change } = require('../bookings/agentOperations');
+    const id = await change(actor, bookingId, { action: 'dispatch', driverId });
+    return TripRepo.findById(id);
+  }
   const booking = await BookingRepo.findById(bookingId);
   assertExists(booking, 'Booking');
 
@@ -51,11 +68,13 @@ const createTrip = async (bookingId, driverId, actor, io) => {
 
   // Only the booking's logistics provider or an admin can create a trip.
   if (!ADMIN_ROLES.includes(actor.role)) {
-    if (actor.role !== ROLES.LOGISTICS_PROVIDER) {
+    if (![ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actor.role)) {
       throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Access denied.');
     }
 
-    const actorProvider = await ProviderRepo.findByUserId(actor._id);
+    const actorProvider = actor.role === ROLES.AGENT
+      ? await findAgentProvider(actor._id)
+      : await ProviderRepo.findByUserId(actor._id);
     const actorProviderId = actorProvider?._id || actorProvider?.id;
 
     const bookingProviderId =
@@ -226,17 +245,33 @@ const createTrip = async (bookingId, driverId, actor, io) => {
 
 /* ─── updateTripStatus ───────────────────────────────────────── */
 
-const updateTripStatus = async (tripId, newStatus, actor, notes, io) => {
+const updateTripStatus = async (tripId, newStatus, actor, notes, io, workflowStage) => {
   const trip = await TripRepo.findById(tripId);
   assertExists(trip, 'Trip');
 
   const allowed = TRIP_VALID_TRANSITIONS[trip.status] || [];
+  const currentWorkflowStage = trip.workflowStage || getDefaultWorkflowStage(trip.status);
 
-  if (!allowed.includes(newStatus)) {
+  if (
+    !allowed.includes(newStatus) &&
+    !(workflowStage && newStatus === trip.status)
+  ) {
     throw new ApiError(
       HTTP_STATUS.UNPROCESSABLE_ENTITY,
       `Trip cannot transition from ${trip.status} to ${newStatus}.`
     );
+  }
+
+  if (workflowStage) {
+    if (
+      WORKFLOW_STAGE_TO_TRIP_STATUS[workflowStage] !== newStatus ||
+      !isNextWorkflowStage(currentWorkflowStage, workflowStage)
+    ) {
+      throw new ApiError(
+        HTTP_STATUS.UNPROCESSABLE_ENTITY,
+        `Trip workflow cannot advance from ${currentWorkflowStage} to ${workflowStage}.`
+      );
+    }
   }
 
   /*
@@ -258,8 +293,10 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io) => {
           'Only the assigned driver can update this trip.'
         );
       }
-    } else if (actor.role === ROLES.LOGISTICS_PROVIDER) {
-      const provider = await ProviderRepo.findByUserId(actor._id);
+    } else if ([ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actor.role)) {
+      const provider = actor.role === ROLES.AGENT
+        ? await findAgentProvider(actor._id)
+        : await ProviderRepo.findByUserId(actor._id);
       const actorProviderId = provider?._id || provider?.id;
 
       if (
@@ -280,18 +317,19 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io) => {
   }
 
   const updateFields = {
-    status: newStatus,
+    ...(newStatus !== trip.status ? { status: newStatus } : {}),
+    ...(workflowStage ? { workflowStage } : {}),
   };
 
-  if (newStatus === TRIP_STATUS.ACCEPTED) {
+  if (newStatus === TRIP_STATUS.ACCEPTED && trip.status !== newStatus) {
     updateFields.acceptedAt = new Date();
   }
 
-  if (newStatus === TRIP_STATUS.IN_PROGRESS) {
+  if (newStatus === TRIP_STATUS.IN_PROGRESS && trip.status !== newStatus) {
     updateFields.startedAt = new Date();
   }
 
-  if (newStatus === TRIP_STATUS.DELIVERED) {
+  if (newStatus === TRIP_STATUS.DELIVERED && trip.status !== newStatus) {
     updateFields.deliveredAt = new Date();
 
     if (notes) {
@@ -328,7 +366,7 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io) => {
     });
   }
 
-  if (newStatus === TRIP_STATUS.CANCELLED) {
+  if (newStatus === TRIP_STATUS.CANCELLED && trip.status !== newStatus) {
     updateFields.cancelledAt = new Date();
 
     if (notes) {
@@ -352,7 +390,9 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io) => {
     }
   }
 
-  const updated = await TripRepo.updateById(tripId, updateFields);
+  const updated = Object.keys(updateFields).length > 0
+    ? await TripRepo.updateById(tripId, updateFields)
+    : trip;
 
   // Notify farmer about important status changes.
   const statusToFarmer = new Set([
@@ -423,6 +463,7 @@ const getTripById = async (tripId, actor) => {
     withVehicle: true,
     withDriver: true,
     withFarmer: true,
+    withRequest: true,
   });
 
   assertExists(trip, 'Trip');
@@ -437,8 +478,10 @@ const getTripById = async (tripId, actor) => {
 
     let providerMatch = false;
 
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
-      const provider = await ProviderRepo.findByUserId(actor._id);
+    if ([ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actor.role)) {
+      const provider = actor.role === ROLES.AGENT
+        ? await findAgentProvider(actor._id)
+        : await ProviderRepo.findByUserId(actor._id);
       const providerId = provider?._id || provider?.id;
 
       providerMatch =
@@ -477,6 +520,13 @@ const listTrips = async (query, actor) => {
       opts.providerId = provider
         ? provider._id || provider.id
         : null;
+    } else if (actor.role === ROLES.AGENT) {
+      const provider = await findAgentProvider(actor._id);
+      if (provider) {
+        opts.providerId = provider._id || provider.id;
+      } else {
+        opts.farmerId = actor._id;
+      }
     } else if (actor.role === ROLES.DRIVER) {
       const driver = await DriverRepo.findByUserId(actor._id);
       opts.driverId = driver

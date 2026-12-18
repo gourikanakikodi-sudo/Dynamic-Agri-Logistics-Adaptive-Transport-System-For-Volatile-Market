@@ -8,7 +8,7 @@ const {
 
 const BASE_FARE = 100;
 
-const calculateFare = (distanceKm, vehicleType, quantityTonnes = 1) => {
+const calculateFare = (distanceKm, vehicleType, quantityTonnes = 1, configuredRate) => {
   if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
     throw new Error('Distance must be greater than zero.');
   }
@@ -21,7 +21,9 @@ const calculateFare = (distanceKm, vehicleType, quantityTonnes = 1) => {
     throw new Error('Unsupported vehicle type.');
   }
 
-  const rate = VEHICLE_BASE_RATES[vehicleType];
+  const rate = Number.isFinite(configuredRate) && configuredRate > 0
+    ? configuredRate
+    : VEHICLE_BASE_RATES[vehicleType];
   const distanceCharge = distanceKm * rate * quantityTonnes;
 
   return {

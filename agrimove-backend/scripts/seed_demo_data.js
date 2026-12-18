@@ -259,6 +259,55 @@ const AGENTS = [
   { name: 'Ningappa Byadgi', agency: 'Byadgi Chilli Merchants Commission', email: 'agent.haveri@example.com', phone: '9845510012', city: 'Haveri', pin: '581106' },
 ];
 
+// Run with --farmer-listings to add only the one-tap Farmer's inventory.
+async function seedFarmerListings(client) {
+  await client.query('BEGIN');
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('agrimove-farmer-listings'))");
+  const farmer = await client.query(`
+    SELECT id FROM users WHERE email='farmer@agrimove.example' AND phone='9000000002'
+      AND role='FARMER' AND status='ACTIVE' AND NOT is_deleted`);
+  if (farmer.rowCount !== 1) throw Error('Expected one active demo farmer');
+  await client.query(`
+    INSERT INTO crops (name, category, perishability_level, shelf_life_hours, description)
+    SELECT 'Ragi', 'GRAIN', 'LOW', 4320, 'Finger millet'
+    WHERE NOT EXISTS (SELECT 1 FROM crops WHERE lower(name)='ragi')`);
+  // Crop, kg, INR/kg, harvest date, pickup, latitude, longitude, variety.
+  const lots = [
+    ['Rice (Paddy)',2000,25,'2026-12-10','Mandya, Karnataka',12.5223,76.8975,'Sona Masuri'],
+    ['Wheat',1500,30,'2026-03-16','Dharwad, Karnataka',15.4589,75.0078,'DWR 162, dry stored'],
+    ['Maize',1800,24,'2026-11-24','Davanagere, Karnataka',14.4644,75.9218,'DHM 117'],
+    ['Tomato',500,28,'2026-12-18','Kolar, Karnataka',13.1367,78.1292,'Arka Rakshak'],
+    ['Onion',800,32,'2026-12-08','Gadag, Karnataka',15.431,75.6355,'Bellary Red'],
+    ['Potato',1000,25,'2026-12-14','Hassan, Karnataka',13.0033,76.1004,'Kufri Jyoti'],
+    ['Sugarcane',5000,3.50,'2026-12-18','Maddur, Mandya, Karnataka',12.5847,77.044,'Co 86032'],
+    ['Banana',600,35,'2026-12-17','Nanjangud, Mysuru, Karnataka',12.12,76.68,'Rasabale'],
+    ['Cotton',1200,75,'2026-12-12','Raichur, Karnataka',16.212,77.3439,'Long staple kapas'],
+    ['Ragi',900,45,'2026-12-05','Tumakuru, Karnataka',13.3379,77.1173,'GPU 28'],
+  ];
+  let inserted = 0;
+  for (const [index, lot] of lots.entries()) {
+    const id = 'a671d026-1218-4000-8000-00000000000' + index;
+    const result = await client.query(`
+      INSERT INTO farmer_crop_listings
+        (id,farmer_id,crop_id,crop_type,quantity_kg,unit,asking_price_per_kg,harvest_date,
+         location,pickup_lat,pickup_lng,description,status)
+      SELECT $1::uuid,$2::uuid,c.id,$3::text,$4::numeric,'kg',$5,$6,$7,$8,$9,$10,'AVAILABLE'
+      FROM crops c WHERE c.name=CASE WHEN $3='Maize' THEN 'Maize (Corn)' ELSE $3 END
+        AND c.is_active AND NOT EXISTS (
+          SELECT 1 FROM farmer_crop_listings WHERE farmer_id=$2 AND crop_type=$3
+            AND quantity_kg=$4 AND asking_price_per_kg=$5 AND status='AVAILABLE')
+      ON CONFLICT (id) DO NOTHING`, [id, farmer.rows[0].id, ...lot]);
+    inserted += result.rowCount;
+    const check = await client.query(`
+      SELECT id FROM farmer_crop_listings WHERE farmer_id=$1 AND crop_type=$2
+        AND quantity_kg=$3 AND asking_price_per_kg=$4 AND status='AVAILABLE' AND unit='kg'`,
+      [farmer.rows[0].id, ...lot.slice(0,3)]);
+    if (check.rowCount !== 1) throw Error('Check existing listing for ' + lot[0]);
+  }
+  await client.query('COMMIT');
+  console.log('Verified 10 available listings, inserted ' + inserted);
+}
+
 async function seedDemoData() {
   console.log('=================================================================');
   console.log('       AgriMove AI — Complete Demo Stakeholder Seeding           ');
@@ -275,6 +324,13 @@ async function seedDemoData() {
     // 0. Verify local DB & Admin
     const info = await client.query('SELECT current_database(), current_user, inet_server_addr(), inet_server_port()');
     console.log(`[Target DB] ${info.rows[0].current_database} on ${info.rows[0].inet_server_addr || 'localhost'}:${info.rows[0].inet_server_port}`);
+
+    if (process.argv.includes('--farmer-listings')) {
+      if (info.rows[0].current_database !== 'agrimove' ||
+          !['127.0.0.1', '::1'].includes(info.rows[0].inet_server_addr)) throw Error('Local agrimove only');
+      await seedFarmerListings(client);
+      return;
+    }
 
     const adminCheck = await client.query("SELECT id, email, role FROM users WHERE role = 'ADMIN' LIMIT 1");
     if (adminCheck.rows.length === 0) {
@@ -625,16 +681,7 @@ async function seedDemoData() {
       console.log('  ✓ 5 Lifecycle demo requests, quotations, bookings, trips, and invoices created.');
     } else {
       console.log('  ✓ Demo business records already exist; skipping duplicate creation.');
-    }   }nvoice_number,
-         line_items, subtotal, tax_rate, tax_amount, total_amount, currency, status,
-         issued_at, paid_at
-       ) VALUES ($1, $2, $3, $4, $5, 'INV-202610-001089',
-                 '[{"description": "Agricultural produce transport (3.0T Mango)", "quantity": 3, "unitPrice": 2400, "total": 7200}]',
-                 7200.00, 5.0, 360.00, 7560.00, 'INR', 'PAID', NOW() - INTERVAL '24 hours', NOW() - INTERVAL '12 hours')`,
-      [trip5Id, book5Id, req5Id, farmerIds[11].id, providerIds[1].id]
-    );
-
-    console.log('  ✓ 5 Lifecycle demo requests, quotations, bookings, trips, and invoices created.');
+    }
 
     await client.query('COMMIT');
     console.log('\n✓ Seeding transaction successfully COMMITTED.');

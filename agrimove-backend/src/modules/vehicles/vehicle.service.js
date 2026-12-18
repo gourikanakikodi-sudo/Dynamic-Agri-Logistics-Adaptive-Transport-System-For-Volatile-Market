@@ -38,6 +38,9 @@ const resolveProvider = async (actorUserId) => {
   if (provider.verificationStatus !== 'VERIFIED') {
     throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Your provider profile must be verified before managing vehicles.');
   }
+  if (!provider.isActive) {
+    throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Your provider profile is not active.');
+  }
   return provider;
 };
 
@@ -90,11 +93,44 @@ const createVehicle = async (actorUserId, data, actor) => {
 
 // ─── getVehicleById ───────────────────────────────────────────────────────────
 
-const getVehicleById = async (vehicleId) => {
+const getVehicleById = async (vehicleId, requestingUser) => {
   const vehicle = await VehicleRepo.findById(vehicleId, {
     withProvider: true, withDriver: true, withMedia: true,
   });
   assertExists(vehicle, 'Vehicle');
+
+  if ([ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(requestingUser.role)) {
+    const provider = requestingUser.role === ROLES.AGENT
+      ? await ProviderRepo.findByUserId(requestingUser._id)
+      : await resolveProvider(requestingUser._id);
+    const providerIsOperational = requestingUser.role !== ROLES.AGENT ||
+      (provider?.verificationStatus === 'VERIFIED' && provider.isActive);
+    const vehicleProviderId =
+      typeof vehicle.providerId === 'object'
+        ? vehicle.providerId._id || vehicle.providerId.id
+        : vehicle.providerId;
+
+    if (
+      !providerIsOperational ||
+      !provider ||
+      String(vehicleProviderId) !== String(provider._id || provider.id)
+    ) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Access denied.');
+    }
+  } else if (requestingUser.role === ROLES.DRIVER) {
+    const driver = await DriverRepo.findByUserId(requestingUser._id);
+    const assignedVehicle = driver?.assignedVehicleId;
+    const assignedVehicleId = assignedVehicle && typeof assignedVehicle === 'object'
+      ? assignedVehicle._id || assignedVehicle.id
+      : assignedVehicle;
+    if (!assignedVehicleId || String(assignedVehicleId) !== String(vehicleId)) {
+      throw new ApiError(
+        HTTP_STATUS.FORBIDDEN,
+        'You can only view your assigned vehicle.'
+      );
+    }
+  }
+
   return vehicle;
 };
 
@@ -108,6 +144,26 @@ const listVehicles = async (query, requestingUser) => {
   if (requestingUser.role === ROLES.LOGISTICS_PROVIDER) {
     const provider = await resolveProvider(requestingUser._id);
     resolvedProviderId = provider._id;
+  } else if (requestingUser.role === ROLES.AGENT) {
+    const provider = await ProviderRepo.findByUserId(requestingUser._id);
+    if (
+      !provider ||
+      provider.verificationStatus !== 'VERIFIED' ||
+      !provider.isActive
+    ) {
+      return {
+        data: [],
+        pagination: {
+          currentPage: page,
+          totalPages: 0,
+          totalRecords: 0,
+          limit,
+          hasNextPage: false,
+          hasPrevPage: false,
+        },
+      };
+    }
+    resolvedProviderId = provider._id || provider.id;
   } else if (providerId) {
     resolvedProviderId = providerId;
   }

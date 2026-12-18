@@ -1,6 +1,6 @@
 {
-    "name": "agrimove_frontend",
-    "short_name": "agrimove_frontend",
+    "name": "farmer_logistics_mobile",
+    "short_name": "farmer_logistics_mobile",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

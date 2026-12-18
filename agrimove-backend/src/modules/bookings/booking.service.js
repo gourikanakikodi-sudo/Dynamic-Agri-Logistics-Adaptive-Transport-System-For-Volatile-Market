@@ -21,6 +21,13 @@ const {
   sendPushNotification,
 } = require('../notifications/notification.service');
 
+const findAgentProvider = async (userId) => {
+  const provider = await ProviderRepo.findByUserId(userId);
+  return provider?.verificationStatus === 'VERIFIED' && provider.isActive
+    ? provider
+    : null;
+};
+
 // ─── createBooking ────────────────────────────────────────────────────────────
 
 const createBooking = async (farmerId, data, actor) => {
@@ -184,8 +191,10 @@ const updateBookingStatus = async (
       const isShipper = farmerIdStr === String(actorId);
 
       let isProvider = false;
-      if (actorRole === ROLES.LOGISTICS_PROVIDER) {
-        const actorProvider = await ProviderRepo.findByUserId(actorId);
+      if ([ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actorRole)) {
+        const actorProvider = actorRole === ROLES.AGENT
+          ? await findAgentProvider(actorId)
+          : await ProviderRepo.findByUserId(actorId);
         const providerProfileId = actorProvider?._id || actorProvider?.id;
         if (
           providerProfileId &&
@@ -203,14 +212,16 @@ const updateBookingStatus = async (
       }
     } else {
       // CONFIRMED and REJECTED can only be performed by the assigned provider
-      if (actorRole !== ROLES.LOGISTICS_PROVIDER) {
+      if (![ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actorRole)) {
         throw new ApiError(
           HTTP_STATUS.FORBIDDEN,
           'Access denied. Only logistics providers can confirm or reject bookings.'
         );
       }
 
-      const actorProvider = await ProviderRepo.findByUserId(actorId);
+      const actorProvider = actorRole === ROLES.AGENT
+        ? await findAgentProvider(actorId)
+        : await ProviderRepo.findByUserId(actorId);
       const providerProfileId = actorProvider?._id || actorProvider?.id;
 
       if (
@@ -366,8 +377,10 @@ const getBookingById = async (bookingId, actor) => {
 
     let isAuthorized = farmerIdStr === String(actor._id);
 
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
-      const provider = await ProviderRepo.findByUserId(actor._id);
+    if ([ROLES.LOGISTICS_PROVIDER, ROLES.AGENT].includes(actor.role)) {
+      const provider = actor.role === ROLES.AGENT
+        ? await findAgentProvider(actor._id)
+        : await ProviderRepo.findByUserId(actor._id);
       const providerProfileId = provider?._id || provider?.id;
 
       if (
@@ -414,6 +427,13 @@ const listBookings = async (query, actor) => {
       }
 
       opts.providerId = provider._id || provider.id;
+    } else if (actor.role === ROLES.AGENT) {
+      const provider = await findAgentProvider(actor._id);
+      if (provider) {
+        opts.providerId = provider._id || provider.id;
+      } else {
+        opts.farmerId = actor._id;
+      }
     } else {
       opts.farmerId = actor._id;
     }

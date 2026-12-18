@@ -100,7 +100,7 @@ const providerDriverRouter = Router({ mergeParams: true });
 providerDriverRouter.use(authenticate);
 providerDriverRouter.get(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   ctrl.getMyDrivers
 );
 

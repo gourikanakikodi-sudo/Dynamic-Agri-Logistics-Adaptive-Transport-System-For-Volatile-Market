@@ -107,7 +107,7 @@ const providerVehicleRouter = Router({ mergeParams: true });
 providerVehicleRouter.use(authenticate);
 providerVehicleRouter.get(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   ctrl.getMyVehicles
 );
 

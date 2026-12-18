@@ -55,7 +55,7 @@ const listVehicles = asyncHandler(async (req, res) => {
 
 // GET /api/v1/vehicles/:id
 const getVehicleById = asyncHandler(async (req, res) => {
-  const vehicle = await vehicleService.getVehicleById(req.params.id);
+  const vehicle = await vehicleService.getVehicleById(req.params.id, req.user);
   res.status(HTTP_STATUS.OK).json(
     new ApiResponse(HTTP_STATUS.OK, 'Vehicle fetched.', { vehicle })
   );

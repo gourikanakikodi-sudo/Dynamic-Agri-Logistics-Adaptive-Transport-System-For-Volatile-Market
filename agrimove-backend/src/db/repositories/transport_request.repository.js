@@ -253,10 +253,11 @@ const updateById = async (id, fields) => {
     // JSONB needs explicit cast
     if (k === 'matchingResults') {
       setClauses.push(`matching_results = $${pi++}::jsonb`);
+      values.push(JSON.stringify(v));
     } else {
       setClauses.push(`${col} = $${pi++}`);
+      values.push(v);
     }
-    values.push(v);
   }
 
   if (setClauses.length === 0) {return findById(id);}

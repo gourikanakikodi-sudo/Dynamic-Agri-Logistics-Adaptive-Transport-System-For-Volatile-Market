@@ -74,6 +74,13 @@ const rowToVehicle = (row, provRow, driverRow, photoRows, docRows) => {
       id:           provRow.id,
       companyName:  provRow.company_name,
       contactPhone: provRow.contact_phone,
+      verificationStatus: provRow.verification_status,
+      isActive:     provRow.is_active,
+      rating: {
+        average: parseFloat(provRow.rating_average) || 0,
+        count:   provRow.rating_count || 0,
+      },
+      totalTrips:   provRow.total_trips || 0,
     };
   }
 
@@ -110,7 +117,11 @@ const getDocs = async (vehicleId) => {
 const getProviderRow = async (providerId) => {
   if (!providerId) {return null;}
   const { rows } = await pgPool.query(
-    'SELECT id, company_name, contact_phone FROM logistics_providers WHERE id = $1 LIMIT 1',
+    `SELECT id, company_name, contact_phone, verification_status, is_active,
+            rating_average, rating_count, total_trips
+     FROM logistics_providers
+     WHERE id = $1
+     LIMIT 1`,
     [providerId]
   );
   return rows[0] || null;

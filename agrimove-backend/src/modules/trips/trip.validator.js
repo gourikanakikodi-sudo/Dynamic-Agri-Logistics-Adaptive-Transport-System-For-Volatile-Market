@@ -3,6 +3,7 @@
 const { z } = require('zod');
 const { zPaginationQuery } = require('../../utils/zodSchemas');
 const { ALL_TRIP_STATUSES } = require('../../constants/tripStatus.constants');
+const { WORKFLOW_STAGES } = require('../../constants/tripWorkflow.constants');
 
 // Driver IDs are PostgreSQL UUIDs since Step 5D
 const zUUID = z.string().regex(
@@ -15,8 +16,9 @@ const createTripSchema = z.object({
 }).strict();
 
 const updateTripStatusSchema = z.object({
-  status: z.enum(ALL_TRIP_STATUSES),
-  notes:  z.string().trim().max(500).optional(),
+  status:        z.enum(ALL_TRIP_STATUSES),
+  workflowStage: z.enum(WORKFLOW_STAGES).optional(),
+  notes:         z.string().trim().max(500).optional(),
 }).strict();
 
 const listTripsQuerySchema = zPaginationQuery.extend({
@@ -28,4 +30,10 @@ const confirmDeliverySchema = z.object({
   proofUrl: z.string().url('Must be a valid URL').optional(),
 }).strict();
 
-module.exports = { createTripSchema, updateTripStatusSchema, listTripsQuerySchema, confirmDeliverySchema };
+module.exports = {
+  createTripSchema,
+  updateTripStatusSchema,
+  listTripsQuerySchema,
+  confirmDeliverySchema,
+  WORKFLOW_STAGES,
+};

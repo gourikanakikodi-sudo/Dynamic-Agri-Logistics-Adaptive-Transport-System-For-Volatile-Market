@@ -24,10 +24,16 @@ const getTripById = asyncHandler(async (req, res) => {
 });
 
 const updateStatus = asyncHandler(async (req, res) => {
-  const { status, notes } = req.body;
+  const { status, workflowStage, notes } = req.body;
   const io = req.app.get('io');
-  const trip = await svc.updateTripStatus(req.params.id, status, ctx(req), notes, io);
-  res.status(HTTP_STATUS.OK).json(new ApiResponse(HTTP_STATUS.OK, `Trip status updated to ${status}.`, { trip }));
+  const trip = await svc.updateTripStatus(
+    req.params.id, status, ctx(req), notes, io, workflowStage
+  );
+  res.status(HTTP_STATUS.OK).json(new ApiResponse(
+    HTTP_STATUS.OK,
+    `Trip status updated to ${workflowStage || status}.`,
+    { trip }
+  ));
 });
 
 const confirmDelivery = asyncHandler(async (req, res) => {

@@ -44,7 +44,7 @@ router.post(
   ctrl.createProvider
 );
 
-router.get('/me', authorize(ROLES.LOGISTICS_PROVIDER), ctrl.getMyProvider);
+router.get('/me', authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT), ctrl.getMyProvider);
 
 router.patch(
   '/me',

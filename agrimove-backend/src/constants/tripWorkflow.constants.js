@@ -1,0 +1,35 @@
+'use strict';
+
+const { TRIP_STATUS } = require('./tripStatus.constants');
+
+const WORKFLOW_STAGE_TO_TRIP_STATUS = Object.freeze({
+  ASSIGNED: TRIP_STATUS.ASSIGNED,
+  EN_ROUTE_PICKUP: TRIP_STATUS.ACCEPTED,
+  AT_PICKUP: TRIP_STATUS.ACCEPTED,
+  PICKED_UP: TRIP_STATUS.ACCEPTED,
+  IN_TRANSIT: TRIP_STATUS.IN_PROGRESS,
+  ARRIVED: TRIP_STATUS.IN_PROGRESS,
+  AT_DELIVERY: TRIP_STATUS.IN_PROGRESS,
+  DELIVERED: TRIP_STATUS.DELIVERED,
+  COMPLETED: TRIP_STATUS.DELIVERED,
+});
+
+const WORKFLOW_STAGES = Object.freeze(Object.keys(WORKFLOW_STAGE_TO_TRIP_STATUS));
+
+const getDefaultWorkflowStage = (tripStatus) => ({
+  [TRIP_STATUS.ASSIGNED]: 'ASSIGNED',
+  [TRIP_STATUS.ACCEPTED]: 'EN_ROUTE_PICKUP',
+  [TRIP_STATUS.IN_PROGRESS]: 'IN_TRANSIT',
+  [TRIP_STATUS.DELIVERED]: 'DELIVERED',
+  [TRIP_STATUS.CANCELLED]: 'CANCELLED',
+}[tripStatus]);
+
+const isNextWorkflowStage = (currentStage, nextStage) =>
+  WORKFLOW_STAGES.indexOf(nextStage) === WORKFLOW_STAGES.indexOf(currentStage) + 1;
+
+module.exports = {
+  WORKFLOW_STAGE_TO_TRIP_STATUS,
+  WORKFLOW_STAGES,
+  getDefaultWorkflowStage,
+  isNextWorkflowStage,
+};

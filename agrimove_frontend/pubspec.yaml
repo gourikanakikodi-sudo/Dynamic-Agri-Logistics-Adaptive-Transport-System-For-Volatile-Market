@@ -1,6 +1,5 @@
-name: agrimove_frontend
-description: AgriMove - Smart Agricultural Transport & Supply Chain Management
-
+name: farmer_logistics_mobile
+description: "Dynamic Agri-Logistics Adaptive Transport Mobile App"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -12,8 +11,10 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.6
   http: ^1.2.1
-  flutter_secure_storage: ^9.2.2
-  geolocator: ^13.0.4
+  provider: ^6.1.2
+  shared_preferences: ^2.2.3
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:

@@ -78,9 +78,9 @@ const resendOTP = asyncHandler(async (req, res) => {
 // ─── POST /api/v1/auth/login ─────────────────────────────────────────────────
 
 const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
+  const { email, phone, password } = req.body;
 
-  const result = await authService.login({ email, password });
+  const result = await authService.login({ email, phone, password });
 
   // Refresh token in HttpOnly cookie — never exposed to JavaScript
   res.cookie('refreshToken', result.refreshToken, REFRESH_COOKIE_OPTIONS);

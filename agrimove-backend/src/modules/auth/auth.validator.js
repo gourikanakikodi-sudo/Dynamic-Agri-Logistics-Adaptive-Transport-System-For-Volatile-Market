@@ -26,10 +26,12 @@ const registerSchema = z.object({
 
 // ─── POST /auth/login ─────────────────────────────────────────────────────────
 const loginSchema = z.object({
-  email:    zEmail,
+  email: zEmail.optional(),
+  phone: zPhone.optional(),
   password: z.string({ required_error: 'Password is required' }).min(1, 'Password is required'),
+}).refine(data => Boolean(data.email) !== Boolean(data.phone), {
+  message: 'Provide either email or mobile number',
 });
-
 // ─── POST /auth/verify-email ──────────────────────────────────────────────────
 const verifyEmailSchema = z.object({
   email: zEmail,
