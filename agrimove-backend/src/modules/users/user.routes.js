@@ -160,4 +160,6 @@ router.delete(
   userController.softDeleteUser
 );
 
+router.patch('/:id/role', authorize(ROLES.ADMIN, ROLES.SUPER_ADMIN), userController.assignRole);
+
 module.exports = router;

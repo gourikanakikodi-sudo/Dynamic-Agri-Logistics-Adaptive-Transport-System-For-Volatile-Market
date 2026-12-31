@@ -33,6 +33,7 @@ const {
 } = require('../../utils/sendEmail');
 const logger = require('../../config/logger');
 const config  = require('../../config/env');
+const normalizeIndianPhone = require('../../utils/normalizeIndianPhone');
 
 // â”€â”€â”€ OTP helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -44,22 +45,49 @@ const isOTPLocked = (otpLockedUntil) =>
 // â”€â”€â”€ register â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const register = async ({ fullName, email, phone, password, role }) => {
+  email = email.toLowerCase().trim();
+  const normalizedPhone = normalizeIndianPhone(phone);
   // â”€â”€ Duplicate checks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const existingByEmail = await UserRepo.findByEmail(email, { withOTP: true });
   if (existingByEmail) {
-    if (existingByEmail.isEmailVerified) {
+    if (existingByEmail.isEmailVerified || existingByEmail.status !== 'PENDING_VERIFICATION') {
       throw new ApiError(HTTP_STATUS.CONFLICT, 'An account with this email already exists.');
     }
 
+    if (await UserRepo.existsByPhone(normalizedPhone, existingByEmail._id)) {
+      throw new ApiError(HTTP_STATUS.CONFLICT, 'An account with this phone number already exists.');
+    }
+
+    // A previous registration can persist before SMTP reports a delivery error.
+    // Keep that pending row, but update its credentials to the values the user
+    // is submitting now so successful verification can actually be followed by login.
+    const passwordHash = await bcrypt.hash(password, config.bcrypt.saltRounds);
     const otp       = generateOTP();
     const hashedOTP = await hashOTP(otp);
-    await UserRepo.setEmailOTP(existingByEmail._id, {
-      otpHash:   hashedOTP,
-      otpExpiry: getOTPExpiry(),
-    });
+    let refreshedUser;
+    try {
+      refreshedUser = await UserRepo.updatePendingRegistration(existingByEmail._id, {
+        fullName,
+        phone: normalizedPhone,
+        passwordHash,
+        role,
+        emailOtpHash: hashedOTP,
+        emailOtpExpiry: getOTPExpiry(),
+      });
+    } catch (error) {
+      if (error.code === '23505') {
+        const field = /phone/i.test(error.constraint || '') ? 'phone number' : 'email';
+        throw new ApiError(HTTP_STATUS.CONFLICT, `An account with this ${field} already exists.`);
+      }
+      throw error;
+    }
+    if (!refreshedUser) {
+      throw new ApiError(HTTP_STATUS.CONFLICT, 'This account was already verified. Please log in.');
+    }
 
-    const emailResult = await sendVerificationEmail(email, existingByEmail.fullName, otp);
+    const emailResult = await sendVerificationEmail(email, refreshedUser.fullName, otp);
     if (!emailResult.success) {
+      await UserRepo.clearEmailOTP(refreshedUser._id);
       throw new ApiError(
         HTTP_STATUS.SERVICE_UNAVAILABLE,
         'Account exists but we could not send a fresh verification code. Check SMTP configuration and try again.'
@@ -67,9 +95,9 @@ const register = async ({ fullName, email, phone, password, role }) => {
     }
 
     logger.info(`Verification OTP refreshed for existing unverified user: ${email}`);
-    return { user: existingByEmail.toSafeObject(), verificationEmailSent: true };
+    return { user: refreshedUser.toSafeObject(), verificationEmailSent: true };
   }
-  if (await UserRepo.existsByPhone(phone)) {
+  if (await UserRepo.existsByPhone(normalizedPhone)) {
     throw new ApiError(HTTP_STATUS.CONFLICT, 'An account with this phone number already exists.');
   }
 
@@ -82,21 +110,31 @@ const register = async ({ fullName, email, phone, password, role }) => {
   const otpExpiry = getOTPExpiry();
 
   // â”€â”€ Persist â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  const user = await UserRepo.create({
-    fullName,
-    email,
-    phone,
-    passwordHash,
-    role,
-    status:          'PENDING_VERIFICATION',
-    isEmailVerified: false,
-    emailOtpHash:    hashedOTP,
-    emailOtpExpiry:  otpExpiry,
-  });
+  let user;
+  try {
+    user = await UserRepo.create({
+      fullName,
+      email,
+      phone: normalizedPhone,
+      passwordHash,
+      role,
+      status:          'PENDING_VERIFICATION',
+      isEmailVerified: false,
+      emailOtpHash:    hashedOTP,
+      emailOtpExpiry:  otpExpiry,
+    });
+  } catch (error) {
+    if (error.code === '23505') {
+      const field = /phone/i.test(error.constraint || '') ? 'phone number' : 'email';
+      throw new ApiError(HTTP_STATUS.CONFLICT, `An account with this ${field} already exists.`);
+    }
+    throw error;
+  }
 
   // â”€â”€ Send verification email (fire-and-forget) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const emailResult = await sendVerificationEmail(email, fullName, otp);
   if (!emailResult.success) {
+    await UserRepo.clearEmailOTP(user._id);
     throw new ApiError(
       HTTP_STATUS.SERVICE_UNAVAILABLE,
       'Account created but verification email could not be sent. Check SMTP configuration and request a new OTP.'
@@ -214,6 +252,7 @@ const resendOTP = async ({ email }) => {
 
   const emailResult = await sendVerificationEmail(email, user.fullName, otp);
   if (!emailResult.success) {
+    await UserRepo.clearEmailOTP(user._id);
     throw new ApiError(
       HTTP_STATUS.SERVICE_UNAVAILABLE,
       'Could not send verification code. Check SMTP configuration and try again.'
@@ -227,9 +266,10 @@ const resendOTP = async ({ email }) => {
 
 const login = async ({ email, phone, password }) => {
   const INVALID_CREDENTIALS_MSG = 'Invalid email or password.';
+  const normalizedPhone = phone ? normalizeIndianPhone(phone) : null;
 
-  const user = phone
-    ? await UserRepo.findByPhone(phone.replace(/^\+91/, ''), { withPassword: true })
+  const user = normalizedPhone
+    ? await UserRepo.findByPhone(normalizedPhone, { withPassword: true })
     : await UserRepo.findByEmail(email, { withPassword: true });
   if (!user) {
     throw new ApiError(HTTP_STATUS.UNAUTHORIZED, INVALID_CREDENTIALS_MSG);
@@ -261,7 +301,7 @@ const login = async ({ email, phone, password }) => {
   await UserRepo.addRefreshToken(user._id, hashedRefresh);
   await UserRepo.recordLogin(user._id);
 
-  logger.info(`User logged in: ${email} | Role: ${user.role}`);
+  logger.info(`User logged in: ${user.email} | Role: ${user.role}`);
 
   return {
     user:         user.toSafeObject(),
@@ -382,6 +422,7 @@ const forgotPassword = async ({ email }) => {
 
   const emailResult = await sendPasswordResetEmail(email, user.fullName, otp);
   if (!emailResult.success) {
+    await UserRepo.clearPasswordResetOTP(user._id);
     throw new ApiError(
       HTTP_STATUS.SERVICE_UNAVAILABLE,
       'Could not send password reset code. Check SMTP configuration and try again.'

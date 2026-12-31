@@ -21,7 +21,7 @@ const { deadlineScore }      = require('./scoring/deadlineScore');
 
 const {
   WEIGHTS_BY_PERISHABILITY,
-  MIN_CAPACITY_RATIO,
+
   DEADLINE_FEASIBILITY_FACTOR,
   DEFAULT_SPEED_KMH,
   MAX_CANDIDATES,
@@ -163,10 +163,8 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
     if (!providerIdsWithDriver.has(providerIdStr)) {continue;}
 
     // Capacity hard constraint
-    if (vehicle.capacity.weightTons < request.quantityTonnes * MIN_CAPACITY_RATIO) {continue;}
-
-    // Vehicle type preference
-    if (request.preferredVehicleType && vehicle.vehicleType !== request.preferredVehicleType) {continue;}
+    if (vehicle.capacity.weightTons < request.quantityTonnes) {continue;}
+    // Preferred type is selected after suitability filtering so alternatives can be used.
 
     // Refrigeration hard constraint
     if (request.cropInfo?.requiresRefrigeration && vehicle.vehicleType !== 'REFRIGERATED_TRUCK') {continue;}
@@ -187,6 +185,12 @@ const matchVehicles = async (request, mode = 'MULTIFACTOR') => {
     candidates.push({ vehicle, provider, distanceKm });
   }
 
+  const preferredCandidates = request.preferredVehicleType
+    ? candidates.filter((candidate) => candidate.vehicle.vehicleType === request.preferredVehicleType)
+    : [];
+  if (preferredCandidates.length > 0) {
+    candidates.splice(0, candidates.length, ...preferredCandidates);
+  }
   if (candidates.length === 0) {return [];}
 
   // ── NEAREST baseline ────────────────────────────────────────────────────────

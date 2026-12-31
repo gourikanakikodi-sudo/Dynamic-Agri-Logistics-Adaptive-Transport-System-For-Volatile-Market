@@ -6,6 +6,7 @@
 
 const { z } = require('zod');
 const { zPaginationQuery } = require('../../utils/zodSchemas');
+const { zPhone } = require('../../utils/zodSchemas');
 const {
   ALL_DRIVER_AVAILABILITIES,
   ALL_LICENSE_TYPES,
@@ -36,6 +37,11 @@ const createDriverSchema = z.object({
     .refine((v) => !isNaN(Date.parse(v)), 'Invalid date format')
     .refine((v) => new Date(v) > new Date(), 'License must not be expired'),
 });
+
+const eligibleDriverQuerySchema = z.object({ phone: zPhone }).strict();
+const invitationIdSchema = z.object({
+  invitationId: zUUID,
+}).strict();
 
 // ─── PATCH /drivers/:id ───────────────────────────────────────────────────────
 const updateDriverSchema = z.object({
@@ -77,6 +83,8 @@ const listDriversQuerySchema = zPaginationQuery.extend({
 
 module.exports = {
   createDriverSchema,
+  eligibleDriverQuerySchema,
+  invitationIdSchema,
   updateDriverSchema,
   updateAvailabilitySchema,
   updateLocationSchema,

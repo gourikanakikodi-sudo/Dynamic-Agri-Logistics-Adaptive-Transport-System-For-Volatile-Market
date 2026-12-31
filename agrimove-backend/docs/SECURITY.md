@@ -38,7 +38,7 @@ Refresh Token (7 days)
 | Role | Scope |
 |---|---|
 | `FARMER` | Own profile, create shipments (Sprint 5), view verified providers |
-| `BUYER` | Own profile, receive shipments, confirm delivery |
+| `AGENT` | Own verified fleet, quotes and dispatch |
 | `LOGISTICS_PROVIDER` | Own profile, own drivers, own vehicles |
 | `DRIVER` | Own profile, own availability/location |
 | `ADMIN` | User management, provider verification, audit logs |

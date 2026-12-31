@@ -104,6 +104,13 @@ const _send = async ({ to, subject, html }) => {
       subject,
       html,
     });
+    if (info.rejected?.length || !info.accepted?.length) {
+      const details = info.rejected?.length
+        ? `SMTP rejected ${info.rejected.length} recipient(s)`
+        : 'SMTP did not accept the recipient';
+      logger.error(`${details} | Subject: ${subject}`);
+      return { success: false, error: details };
+    }
     logger.info(`Email sent to ${to} | MessageId: ${info.messageId} | Subject: ${subject}`);
     return { success: true, messageId: info.messageId };
   } catch (err) {
@@ -170,7 +177,6 @@ const sendPasswordResetEmail = async (to, fullName, otp) => {
 const sendWelcomeEmail = async (to, fullName, role) => {
   const roleLabel = {
     FARMER:             'Farmer',
-    BUYER:              'Buyer',
     AGENT:              'Agent / Aggregator',
     LOGISTICS_PROVIDER: 'Logistics Provider',
     DRIVER:             'Driver',

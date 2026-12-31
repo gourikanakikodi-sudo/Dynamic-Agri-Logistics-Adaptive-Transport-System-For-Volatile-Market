@@ -74,6 +74,16 @@ const createQuotation = async (actorUserId, data, actor) => {
     );
   }
 
+  const providerRejection = await pgPool.query(
+    `SELECT 1 FROM provider_request_rejections
+     WHERE request_id=$1 AND provider_id=$2 LIMIT 1`,
+    [data.transportRequestId, provider.id]
+  );
+  if (providerRejection.rowCount) {
+    throw new ApiError(HTTP_STATUS.CONFLICT,
+      'Your provider has already rejected this transport request.');
+  }
+
   // Date sanity checks
   if (data.estimatedPickupDate && new Date(data.estimatedPickupDate) < new Date(Date.now() - 24 * 3600 * 1000)) {
     throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY, 'Estimated pickup date cannot be in the past.');
@@ -86,10 +96,30 @@ const createQuotation = async (actorUserId, data, actor) => {
   if (data.vehicleId) {
     const vehicle = await VehicleRepo.findById(data.vehicleId);
     assertExists(vehicle, 'Vehicle');
+    if (vehicle.status !== 'AVAILABLE' || vehicle.capacity.weightTons < transportRequest.quantityTonnes)
+      throw new ApiError(409, 'Select an available vehicle with sufficient capacity.');
     const vehicleProviderId = vehicle.providerId?._id || vehicle.providerId?.id || vehicle.providerId;
     if (String(vehicleProviderId) !== String(provider.id)) {
       throw new ApiError(HTTP_STATUS.FORBIDDEN, 'The specified vehicle does not belong to your provider profile.');
     }
+  }
+
+  const requestCropId = transportRequest.cropId?._id ||
+    transportRequest.cropId?.id || transportRequest.cropId;
+  const { rows: eligibleFleet } = await pgPool.query(
+    `SELECT v.id FROM vehicles v JOIN crops c ON c.id=$3
+     WHERE v.provider_id=$1 AND NOT v.is_deleted AND v.status='AVAILABLE'
+       AND v.capacity_weight_tons >= $2
+       AND (NOT c.requires_refrigeration OR v.vehicle_type='REFRIGERATED_TRUCK')
+       AND ($4::uuid IS NULL OR v.id=$4)
+       AND NOT EXISTS (SELECT 1 FROM trips t
+         WHERE t.vehicle_id=v.id AND t.status IN ('ASSIGNED','ACCEPTED','IN_PROGRESS'))
+     LIMIT 1`,
+    [provider.id, transportRequest.quantityTonnes, requestCropId, data.vehicleId || null]
+  );
+  if (!eligibleFleet.length) {
+    throw new ApiError(HTTP_STATUS.CONFLICT,
+      'No available vehicle in your fleet meets this request’s capacity and produce requirements.');
   }
 
   // Prevent duplicate PENDING quotation for same request + provider
@@ -105,15 +135,25 @@ const createQuotation = async (actorUserId, data, actor) => {
     );
   }
 
-  const quotation = await QuotationRepo.create({
-    transportRequestId:    data.transportRequestId,
-    providerId:            provider.id,
-    proposedPrice:         data.proposedPrice,
-    estimatedPickupDate:   data.estimatedPickupDate   ? new Date(data.estimatedPickupDate)   : null,
-    estimatedDeliveryDate: data.estimatedDeliveryDate ? new Date(data.estimatedDeliveryDate) : null,
-    notes:                 data.notes || '',
-    status:                QUOTATION_STATUS.PENDING,
-  });
+  let quotation;
+  try {
+    quotation = await QuotationRepo.create({
+      transportRequestId:    data.transportRequestId,
+      providerId:            provider.id,
+      vehicleId: data.vehicleId,
+      proposedPrice:         data.proposedPrice,
+      estimatedPickupDate:   data.estimatedPickupDate   ? new Date(data.estimatedPickupDate)   : null,
+      estimatedDeliveryDate: data.estimatedDeliveryDate ? new Date(data.estimatedDeliveryDate) : null,
+      notes:                 data.notes || '',
+      status:                QUOTATION_STATUS.PENDING,
+    });
+  } catch (error) {
+    if (error.code === '23505') {
+      throw new ApiError(HTTP_STATUS.CONFLICT,
+        'You already have a pending quotation for this transport request. Withdraw it before submitting another.');
+    }
+    throw error;
+  }
 
   AuditLog.log({
     eventType:   AUDIT_EVENTS.QUOTATION_CREATED,
@@ -168,7 +208,7 @@ const getQuotationById = async (quotationId, actor) => {
     }
 
     // Provider: owns the quotation
-    if (!canAccess && actor.role === ROLES.LOGISTICS_PROVIDER) {
+    if (!canAccess && [ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
       const provider = await ProviderRepo.findByUserId(actor._id);
       if (provider) {
         const lpId = quotation.providerId?._id ||
@@ -195,7 +235,7 @@ const listQuotations = async (query, actor) => {
   const filter = {};
 
   if (!ADMIN_ROLES.includes(actor.role)) {
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
+    if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
       const provider = await ProviderRepo.findByUserId(actor._id);
       if (!provider) {
         return {
@@ -205,7 +245,7 @@ const listQuotations = async (query, actor) => {
       }
       filter.providerId = provider.id;
     } else {
-      // Farmer/Buyer: find their request IDs from PostgreSQL
+      // Farmer: find their request IDs from PostgreSQL
       const { rows } = await pgPool.query(
         'SELECT id FROM transport_requests WHERE requester_id = $1',
         [actor._id]
@@ -441,7 +481,7 @@ const listByTransportRequest = async (transportRequestId, query, actor) => {
       ? String(transportRequest.requesterId._id || transportRequest.requesterId.id)
       : String(transportRequest.requesterId);
 
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
+    if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
       const provider = await ProviderRepo.findByUserId(actor._id);
       if (!provider) {
         return {

@@ -16,6 +16,9 @@ const list = (actor, query) => repository.list({
 const create = (userId, data) => repository.create(userId, data);
 
 const update = async (actor, id, updates) => {
+  if (await repository.hasActiveRequest(id, actor._id)) {
+    throw new ApiError(HTTP_STATUS.CONFLICT, 'This produce is reserved by an active shipment and cannot be modified.');
+  }
   const listing = await repository.update(id, actor._id, updates);
   if (!listing) {
     throw new ApiError(HTTP_STATUS.NOT_FOUND, 'Crop listing not found.');
@@ -24,6 +27,9 @@ const update = async (actor, id, updates) => {
 };
 
 const remove = async (actor, id) => {
+  if (await repository.hasActiveRequest(id, actor._id)) {
+    throw new ApiError(HTTP_STATUS.CONFLICT, 'This produce is reserved by an active shipment and cannot be deleted.');
+  }
   const deleted = await repository.remove(id, actor._id);
   if (!deleted) {
     throw new ApiError(HTTP_STATUS.NOT_FOUND, 'Crop listing not found.');

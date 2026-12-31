@@ -1,3 +1,4 @@
+import '../widgets/shipment_records.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/crop.dart';
@@ -23,13 +24,18 @@ class _AgentDashboardState extends State<AgentDashboard>
   List<TransportBooking> _bookings = [];
   List<CropListing> _crops = [];
   List<Map<String, dynamic>> _fleet = [];
+  int _availableDriverCount = 0;
+  List<Map<String, dynamic>> _openRequests = [];
+  List<Map<String, dynamic>> _providerRejections = [];
+  final Map<String, Future<double>> _requestTariffFutures = {};
+  final Map<String, String> _requestDistanceLabels = {};
+  Map<String, dynamic>? _providerProfile;
+  Set<String> _quotedRequestIds = {};
   Map<String, Map<String, dynamic>> _records = {};
-  bool _runOnly = false,
-      _initialized = false,
-      _saving = false,
-      _refreshing = false;
+  bool _runOnly = false, _saving = false, _refreshing = false;
   Timer? _poll;
   bool _providerOperationsEnabled = false;
+  bool _providerProfileLoaded = false;
   bool _loading = true;
   String? _errorMessage;
 
@@ -79,17 +85,54 @@ class _AgentDashboardState extends State<AgentDashboard>
         _errorMessage = null;
       });
     try {
+      final profile = await ApiService.getMyProviderProfile(token);
+      if (profile == null ||
+          profile['verificationStatus'] != 'VERIFIED' ||
+          profile['isActive'] != true) {
+        if (mounted) {
+          setState(() {
+            _providerProfile = profile;
+            _providerProfileLoaded = true;
+            _providerOperationsEnabled = false;
+            _loading = false;
+            _errorMessage = null;
+          });
+        }
+        return;
+      }
       final data = await ApiService.agentOperations(token);
       final crops = silent ? _crops : await ApiService.getCrops(token);
+      final openRequests =
+          await ApiService.records(token, '/transport-requests');
+      final providerRejections =
+          await ApiService.records(token, '/transport-requests/rejections');
+      final pendingQuotes =
+          await ApiService.records(token, '/quotations?status=PENDING');
+      final quotedRequestIds = pendingQuotes
+          .map((quote) {
+            final request = quote['transportRequestId'];
+            return request is Map
+                ? (request['id'] ?? request['_id'])?.toString()
+                : request?.toString();
+          })
+          .whereType<String>()
+          .toSet();
       if (!mounted) return;
       setState(() {
+        _providerProfile = profile;
+        _providerProfileLoaded = true;
         _records = {
           for (final row in _rows(data['bookings'])) row['id'] as String: row
         };
         _fleet = _rows(data['vehicles']);
-        if (!_initialized)
-          _runOnly = _records.values.any((r) => r['run'] == 'Karnataka demo');
-        _initialized = true;
+        _availableDriverCount =
+            (data['availableDriverCount'] as num?)?.toInt() ??
+                _fleet.where((v) => v['ready'] == true).length;
+        _openRequests = openRequests
+            .where((request) => ['OPEN', 'MATCHED'].contains(request['status']))
+            .toList();
+        _providerRejections = providerRejections;
+        _quotedRequestIds = quotedRequestIds;
         _applyFilter();
         _crops = crops;
         _providerOperationsEnabled = true;
@@ -105,6 +148,290 @@ class _AgentDashboardState extends State<AgentDashboard>
         });
     } finally {
       _refreshing = false;
+    }
+  }
+
+  Future<void> _submitProviderApplication() async {
+    final controllers = [for (var i = 0; i < 5; i++) TextEditingController()];
+    final labels = [
+      'Company or fleet name',
+      'Owner name',
+      'Contact email',
+      'Contact mobile number',
+      'Service zones (comma separated)'
+    ];
+    final formKey = GlobalKey<FormState>();
+    final submit = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Apply as a logistics provider'),
+        content: SingleChildScrollView(
+          child: Form(
+            key: formKey,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final (index, label) in labels.indexed)
+                TextFormField(
+                  controller: controllers[index],
+                  keyboardType: index == 2
+                      ? TextInputType.emailAddress
+                      : index == 3
+                          ? TextInputType.phone
+                          : TextInputType.text,
+                  decoration: InputDecoration(labelText: label),
+                  validator: (value) =>
+                      value == null || value.trim().isEmpty ? 'Required' : null,
+                ),
+              const SizedBox(height: 8),
+              const Text(
+                  'Your profile will remain inactive until Admin verifies it.'),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(dialogContext, true);
+              }
+            },
+            child: const Text('Submit application'),
+          ),
+        ],
+      ),
+    );
+    final values =
+        controllers.map((controller) => controller.text.trim()).toList();
+    for (final controller in controllers) {
+      controller.dispose();
+    }
+    if (submit != true || !mounted) return;
+    final token = context.read<AuthService>().token;
+    if (token == null) return;
+    try {
+      await ApiService.submit(token, '/logistics-providers', {
+        'providerType': 'FLEET_OPERATOR',
+        'companyName': values[0],
+        'ownerName': values[1],
+        'contactEmail': values[2],
+        'contactPhone': values[3],
+        'serviceZones': values[4]
+            .split(',')
+            .map((zone) => zone.trim())
+            .where((zone) => zone.isNotEmpty)
+            .toList(),
+      });
+      await _loadData();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ));
+      }
+    }
+  }
+
+  Widget _buildProviderAccessGate() {
+    final provider = _providerProfile;
+    final isPending = provider != null;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Card(
+          margin: const EdgeInsets.all(AppDimensions.spacingLg),
+          child: Padding(
+            padding: const EdgeInsets.all(AppDimensions.spacingLg),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(isPending ? Icons.hourglass_top : Icons.business_outlined,
+                  size: 42, color: AppColors.primaryGreen),
+              const SizedBox(height: AppDimensions.spacingMd),
+              Text(
+                isPending
+                    ? 'Provider verification pending'
+                    : 'Set up your fleet profile',
+                style: Theme.of(context).textTheme.titleLarge,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                isPending
+                    ? 'Your provider profile is ${provider['verificationStatus'] ?? 'PENDING'}. Fleet operations open after Admin verification.'
+                    : 'Submit your logistics provider details. Admin verification is required before you can quote or dispatch shipments.',
+                textAlign: TextAlign.center,
+              ),
+              if (isPending && provider['rejectionReason'] != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('Review note: ${provider['rejectionReason']}'),
+                ),
+              const SizedBox(height: AppDimensions.spacingMd),
+              if (!isPending)
+                FilledButton.icon(
+                  onPressed: _submitProviderApplication,
+                  icon: const Icon(Icons.app_registration),
+                  label: const Text('Apply for verification'),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: _loadData,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Refresh verification status'),
+                ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String? _requestPricingVehicleType(Map<String, dynamic> request) {
+    final quantity = (request['quantityTonnes'] as num?)?.toDouble();
+    if (quantity == null || quantity <= 0) return null;
+    final crop = request['cropId'] is Map ? request['cropId'] as Map : const {};
+    final needsRefrigeration = crop['requiresRefrigeration'] == true;
+    final compatible = _fleet.where((vehicle) {
+      final capacityKg = (vehicle['capacityKg'] as num?)?.toDouble();
+      final capacity = capacityKg != null
+          ? capacityKg / 1000
+          : vehicle['capacity'] is Map
+              ? (vehicle['capacity']['weightTons'] as num?)?.toDouble()
+              : null;
+      return capacity != null &&
+          (!needsRefrigeration ||
+              vehicle['vehicleType'] == 'REFRIGERATED_TRUCK');
+    }).toList();
+    if (compatible.isEmpty) return null;
+    final capacityFit = compatible.where((vehicle) {
+      final capacity = (vehicle['capacityKg'] as num?)?.toDouble() != null
+          ? (vehicle['capacityKg'] as num).toDouble() / 1000
+          : (vehicle['capacity']['weightTons'] as num).toDouble();
+      return capacity >= quantity;
+    }).toList();
+    final availableCapacityFit = capacityFit
+        .where((vehicle) =>
+            (vehicle['ready'] == true ||
+                (vehicle['status'] == 'AVAILABLE' &&
+                    vehicle['driverId'] != null)) &&
+            vehicle['idle'] != false &&
+            ((vehicle['reservations'] as List?)?.isEmpty ?? true))
+        .toList();
+    final pricingFleet = availableCapacityFit;
+    if (pricingFleet.isEmpty) return null;
+    final preferred = request['preferredVehicleType']?.toString();
+    final selected = pricingFleet.cast<Map<String, dynamic>>().firstWhere(
+          (vehicle) => vehicle['vehicleType'] == preferred,
+          orElse: () => pricingFleet.first,
+        );
+    return selected['vehicleType']?.toString();
+  }
+
+  bool _requestHasAvailableVehicle(Map<String, dynamic> request) {
+    final quantity = (request['quantityTonnes'] as num?)?.toDouble();
+    if (quantity == null || quantity <= 0) return false;
+    final crop = request['cropId'] is Map ? request['cropId'] as Map : const {};
+    final needsRefrigeration = crop['requiresRefrigeration'] == true;
+    return _fleet.any((vehicle) {
+      final capacityKg = (vehicle['capacityKg'] as num?)?.toDouble();
+      final capacity = capacityKg != null
+          ? capacityKg / 1000
+          : vehicle['capacity'] is Map
+              ? (vehicle['capacity']['weightTons'] as num?)?.toDouble()
+              : null;
+      return (vehicle['ready'] == true ||
+              (vehicle['status'] == 'AVAILABLE' &&
+                  vehicle['driverId'] != null)) &&
+          vehicle['idle'] != false &&
+          ((vehicle['reservations'] as List?)?.isEmpty ?? true) &&
+          capacity != null &&
+          capacity >= quantity &&
+          (!needsRefrigeration ||
+              vehicle['vehicleType'] == 'REFRIGERATED_TRUCK');
+    });
+  }
+
+  Future<double> _requestTariff(Map<String, dynamic> request, String token) {
+    final id = (request['id'] ?? request['_id'])?.toString();
+    if (id == null || id.isEmpty) {
+      return Future<double>.error(
+          Exception('Transport request ID is missing.'));
+    }
+    return _requestTariffFutures.putIfAbsent(id, () {
+      final vehicleType = _requestPricingVehicleType(request);
+      if (vehicleType == null) {
+        return Future<double>.error(Exception(
+            'No available provider vehicle has enough capacity for this request.'));
+      }
+      return ApiService.estimateTransportCost(token, {
+        'pickupLocation': request['pickupLocation'],
+        'destination': request['destination'],
+        'quantityTonnes': request['quantityTonnes'],
+        'preferredVehicleType': vehicleType,
+      }, onQuote: (quote) {
+        final km = (quote['distanceKm'] as num?)?.toDouble();
+        if (km == null) return;
+        _requestDistanceLabels[id] = quote['distanceApproximate'] == true
+            ? 'Approximate straight-line distance: ${km.toStringAsFixed(2)} km'
+            : 'Google Routes distance: ${km.toStringAsFixed(2)} km';
+      });
+    });
+  }
+
+  Future<void> _acceptIncomingRequest(Map<String, dynamic> request) async {
+    if (!_providerOperationsEnabled || _saving) return;
+    final token = Provider.of<AuthService>(context, listen: false).token;
+    if (token == null) return;
+    setState(() => _saving = true);
+    try {
+      final amount = await _requestTariff(request, token);
+      await ApiService.submit(token, '/quotations', {
+        'transportRequestId': request['id'] ?? request['_id'],
+        'proposedPrice': amount,
+      });
+      await _loadData(silent: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Calculated quotation sent to the farmer for confirmation.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not send quotation: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _rejectIncomingRequest(Map<String, dynamic> request) async {
+    if (!_providerOperationsEnabled || _saving) return;
+    final token = Provider.of<AuthService>(context, listen: false).token;
+    final id = (request['id'] ?? request['_id'])?.toString();
+    if (token == null || id == null || id.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      await ApiService.submit(token, '/transport-requests/$id/reject', {
+        'reason': '',
+      });
+      await _loadData(silent: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Request declined for your provider.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not reject request: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -573,47 +900,133 @@ class _AgentDashboardState extends State<AgentDashboard>
   }
 
   Widget _fleetTab() => ListView(padding: const EdgeInsets.all(16), children: [
-        SectionHeader(
-            title: 'Vehicles and drivers',
-            subtitle: '${_fleet.length} vehicles in the provider fleet'),
-        if (_fleet.isEmpty) const Text('No vehicles registered.'),
-        for (final v in _fleet)
-          Card(
-              child: ListTile(
-                  leading: const Icon(Icons.local_shipping,
-                      color: AppColors.primaryGreen),
-                  title: Text(
-                      "${v['licensePlate']} \u00b7 ${v['make']} ${v['model']}"),
-                  subtitle: Text(
-                      "${v['vehicleType']} \u00b7 ${v['capacityKg'].round()} kg \u00b7 ${v['status']}\n${v['driverName'] ?? 'Unpaired'} \u00b7 ${v['availability'] ?? 'No driver'}")))
+        MaxContentWidth(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+              SectionHeader(
+                  title: 'Vehicles and drivers',
+                  subtitle: '${_fleet.length} vehicles in the provider fleet'),
+              if (_fleet.isEmpty) const Text('No vehicles registered.'),
+              ResponsiveGrid(children: [
+                for (final v in _fleet)
+                  Card(
+                      child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                    spacing: 10,
+                                    runSpacing: 8,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      const CircleAvatar(
+                                          backgroundColor: AppColors.lightGreen,
+                                          foregroundColor:
+                                              AppColors.primaryGreen,
+                                          child: Icon(
+                                              Icons.local_shipping_outlined)),
+                                      Text("${v['licensePlate']}",
+                                          style: const TextStyle(
+                                              fontSize: 19,
+                                              fontWeight: FontWeight.w800)),
+                                      StatusBadge(
+                                          status: v['status']?.toString() ??
+                                              'Unknown',
+                                          size: StatusBadgeSize.small)
+                                    ]),
+                                const SizedBox(height: 16),
+                                Text("${v['make']} ${v['model']}",
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 16)),
+                                Text(
+                                    "${v['vehicleType']} · ${v['capacityKg'].round()} kg"),
+                                const Divider(height: 28),
+                                Text(
+                                    "${v['driverName'] ?? 'Unpaired'} · ${v['availability'] ?? 'No driver'}",
+                                    style: const TextStyle(
+                                        color: AppColors.textBody))
+                              ])))
+              ])
+            ]))
       ]);
   Widget _invoiceTab() {
     final invoices =
         _bookings.where((b) => _info(b)['invoice'] != null).toList();
     return ListView(padding: const EdgeInsets.all(16), children: [
-      SectionHeader(
-          title: 'Freight invoices',
-          subtitle:
-              '${invoices.length} invoices \u00b7 ${_money(_revenue)} earned on delivered loads'),
-      if (invoices.isEmpty) const Text('No invoices for these bookings.'),
-      for (final b in invoices)
-        Builder(builder: (_) {
-          final row = _info(b);
-          return Card(
-              child: ListTile(
-                  onTap: () => _showBookingDetails(b),
-                  leading: Icon(Icons.receipt_long,
-                      color: row['payment'] == 'OVERDUE'
-                          ? AppColors.errorRed
-                          : AppColors.primaryGreen),
-                  title: Text("${row['invoice']} \u00b7 ${b.cropName}"),
-                  subtitle: Text(
-                      "${b.origin} \u2192 ${b.destination}\n${row['due'] == null ? 'Awaiting issue' : 'Due ${_date(row['due'])}'}"),
-                  trailing: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_money(row['amount'])),
-                    Text(_payment(row['payment']))
-                  ])));
-        })
+      MaxContentWidth(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SectionHeader(
+            title: 'Freight invoices',
+            subtitle:
+                '${invoices.length} invoices · ${_money(_revenue)} earned on delivered loads'),
+        if (invoices.isEmpty) const Text('No invoices for these bookings.'),
+        ResponsiveGrid(children: [
+          for (final b in invoices)
+            Builder(builder: (_) {
+              final row = _info(b);
+              return Card(
+                  child: InkWell(
+                      borderRadius: BorderRadius.circular(24),
+                      onTap: () => _showBookingDetails(b),
+                      child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(children: [
+                                  Expanded(
+                                      child: Text(
+                                          "${row['invoice']} · ${b.cropName ?? 'Produce'}",
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.w700))),
+                                  const Icon(Icons.arrow_outward_rounded,
+                                      size: 20)
+                                ]),
+                                const SizedBox(height: 16),
+                                Wrap(
+                                    spacing: 12,
+                                    runSpacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(_money(row['amount']),
+                                          style: const TextStyle(
+                                              fontSize: 25,
+                                              fontWeight: FontWeight.w800)),
+                                      Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 12, vertical: 6),
+                                          decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(24),
+                                              color: switch (row['payment']) {
+                                                'PAID' => AppColors.mint,
+                                                'OVERDUE' =>
+                                                  AppColors.errorLight,
+                                                _ => AppColors.yellow
+                                              }),
+                                          child: Text(_payment(row['payment']),
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 13)))
+                                    ]),
+                                const SizedBox(height: 14),
+                                Text("${b.origin} → ${b.destination}"),
+                                Text(
+                                    row['due'] == null
+                                        ? 'Awaiting issue'
+                                        : 'Due ${_date(row['due'])}',
+                                    style: const TextStyle(
+                                        color: AppColors.textMuted))
+                              ]))));
+            })
+        ])
+      ]))
     ]);
   }
   // --- BUILD METHOD ---
@@ -636,10 +1049,12 @@ class _AgentDashboardState extends State<AgentDashboard>
     return Scaffold(
       backgroundColor: AppColors.backgroundLight,
       appBar: AppBar(
-        title: const Text('Logistics Dispatch Console'),
-        backgroundColor: AppColors.primaryGreen,
-        foregroundColor: Colors.white,
+        title: const DashboardTitle('Logistics Dispatch Console'),
+        backgroundColor: AppColors.surfaceWhite,
+        actionsIconTheme: const IconThemeData(color: AppColors.primaryGreen),
+        foregroundColor: AppColors.charcoal,
         actions: [
+          ShipmentRecords(auth.token ?? '', 'AGENT', () => _loadData()),
           if (_records.values.any((r) => r['run'] == 'Karnataka demo'))
             PopupMenuButton<bool>(
                 tooltip: 'Select booking scope',
@@ -666,88 +1081,69 @@ class _AgentDashboardState extends State<AgentDashboard>
           ),
         ],
         bottom: TabBar(
-          controller: _tabController,
           isScrollable: true,
-          indicatorColor: Colors.white,
-          indicatorWeight: 3,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
+          tabAlignment: TabAlignment.start,
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          controller: _tabController,
           labelStyle:
               const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
           tabs: [
             Tab(
-              icon: Badge(
-                label: Text('${pendingBookings.length}'),
-                isLabelVisible: pendingBookings.isNotEmpty,
-                child: const Icon(Icons.mark_email_unread_outlined),
-              ),
               text: 'Incoming Requests',
             ),
             Tab(
-              icon: Badge(
-                label: Text('${acceptedBookings.length}'),
-                isLabelVisible: acceptedBookings.isNotEmpty,
-                child: const Icon(Icons.local_shipping_rounded),
-              ),
               text: 'Dispatch Console',
             ),
             Tab(
-              icon: Badge(
-                label: Text('${activeShipments.length}'),
-                isLabelVisible: activeShipments.isNotEmpty,
-                child: const Icon(Icons.alt_route_rounded),
-              ),
               text: 'Active Shipments',
             ),
             const Tab(
-              icon: Icon(Icons.assignment_rounded),
               text: 'All Bookings',
             ),
             Tab(
-              icon: Badge(
-                label: Text('${_crops.length}'),
-                isLabelVisible: _crops.isNotEmpty,
-                child: const Icon(Icons.eco_rounded),
-              ),
               text: 'Public Produce',
             ),
-            const Tab(icon: Icon(Icons.local_shipping_outlined), text: 'Fleet'),
-            const Tab(
-                icon: Icon(Icons.receipt_long_outlined), text: 'Invoices'),
+            const Tab(text: 'Fleet'),
+            const Tab(text: 'Invoices'),
           ],
         ),
       ),
       body: _loading
           ? const Center(
               child: CircularProgressIndicator(color: AppColors.primaryGreen))
-          : _errorMessage != null
-              ? Center(
-                  child: AppErrorState(
-                    title: 'Failed to load logistics data',
-                    message: _errorMessage!,
-                    onRetry: _loadData,
-                  ),
-                )
-              : TabBarView(
-                  controller: _tabController,
-                  children: [
-                    // TAB 1: INCOMING REQUESTS
-                    _buildIncomingRequestsTab(pendingBookings, user),
+          : _providerProfileLoaded &&
+                  (_providerProfile == null ||
+                      _providerProfile!['verificationStatus'] != 'VERIFIED' ||
+                      _providerProfile!['isActive'] != true)
+              ? _buildProviderAccessGate()
+              : _errorMessage != null
+                  ? Center(
+                      child: AppErrorState(
+                        title: 'Failed to load logistics data',
+                        message: _errorMessage!,
+                        onRetry: _loadData,
+                      ),
+                    )
+                  : TabBarView(
+                      controller: _tabController,
+                      children: [
+                        // TAB 1: INCOMING REQUESTS
+                        _buildIncomingRequestsTab(pendingBookings, user),
 
-                    // TAB 2: DISPATCH CONSOLE (Accepted requests ready for driver/vehicle pairing)
-                    _buildDispatchConsoleTab(acceptedBookings),
+                        // TAB 2: DISPATCH CONSOLE (Accepted requests ready for driver/vehicle pairing)
+                        _buildDispatchConsoleTab(acceptedBookings),
 
-                    // TAB 3: ACTIVE SHIPMENTS & MONITORING
-                    _buildActiveShipmentsTab(activeShipments),
+                        // TAB 3: ACTIVE SHIPMENTS & MONITORING
+                        _buildActiveShipmentsTab(activeShipments),
 
-                    // TAB 4: ALL BOOKINGS DIRECTORY
-                    _buildAllBookingsTab(),
+                        // TAB 4: ALL BOOKINGS DIRECTORY
+                        _buildAllBookingsTab(),
 
-                    // TAB 5: PUBLIC PRODUCE MARKETPLACE
-                    _buildPublicProduceTab(),
-                    _fleetTab(), _invoiceTab(),
-                  ],
-                ),
+                        // TAB 5: PUBLIC PRODUCE MARKETPLACE
+                        _buildPublicProduceTab(),
+                        _fleetTab(), _invoiceTab(),
+                      ],
+                    ),
     );
   }
 
@@ -755,15 +1151,32 @@ class _AgentDashboardState extends State<AgentDashboard>
 
   Widget _buildIncomingRequestsTab(
       List<TransportBooking> pendingBookings, User? user) {
-    final pendingCount = pendingBookings.length;
+    final unquotedOpenCount = _openRequests.where((request) {
+      final id = (request['id'] ?? request['_id'])?.toString();
+      return id == null || !_quotedRequestIds.contains(id);
+    }).length;
+    final pendingCount = pendingBookings.length + unquotedOpenCount;
     final acceptedCount = _bookings.where((b) => b.status == 'ACCEPTED').length;
     final activeCount = _bookings.where((b) => b.status == 'IN_TRANSIT').length;
     final assignedCount = _bookings.where((b) => b.status == 'ASSIGNED').length;
     final completedCount =
         _bookings.where((b) => b.status == 'DELIVERED').length;
-    final rejectedCount = _bookings
-        .where((b) => b.status == 'REJECTED' || b.status == 'CANCELLED')
-        .length;
+    final rejectedRequestIds = <String>{
+      for (final row in _providerRejections)
+        if (row['requestId'] != null) row['requestId'].toString(),
+      for (final booking in _bookings)
+        if (booking.status == 'REJECTED' || booking.status == 'CANCELLED')
+          (booking.requestId ?? booking.id),
+    };
+    final totalRequestIds = <String>{
+      for (final booking in _bookings) booking.requestId ?? booking.id,
+      for (final request in _openRequests)
+        if ((request['id'] ?? request['_id']) != null)
+          (request['id'] ?? request['_id']).toString(),
+      for (final rejection in _providerRejections)
+        if (rejection['requestId'] != null) rejection['requestId'].toString(),
+    };
+    final rejectedCount = rejectedRequestIds.length;
 
     return RefreshIndicator(
       onRefresh: _loadData,
@@ -803,8 +1216,7 @@ class _AgentDashboardState extends State<AgentDashboard>
                 children: [
                   AppStatCard(
                     title: 'Total Requests',
-                    value:
-                        '${_bookings.map((b) => _info(b)["requestId"]).toSet().length}',
+                    value: '${totalRequestIds.length}',
                     icon: Icons.assignment_outlined,
                     color: AppColors.infoBlue,
                     subtitle:
@@ -826,8 +1238,7 @@ class _AgentDashboardState extends State<AgentDashboard>
                       subtitle: 'Unreserved fleet'),
                   AppStatCard(
                       title: 'Available Drivers',
-                      value:
-                          "${_fleet.where((v) => v['ready'] == true).length}",
+                      value: '$_availableDriverCount',
                       icon: Icons.badge_outlined,
                       color: AppColors.infoBlue,
                       subtitle: 'Verified and off trip'),
@@ -836,7 +1247,8 @@ class _AgentDashboardState extends State<AgentDashboard>
                       value: _money(_revenue),
                       icon: Icons.currency_rupee,
                       color: AppColors.successGreen,
-                      subtitle: 'Completed services'),
+                      subtitle:
+                          'Delivered booking value; payment is tracked by invoices'),
                   AppStatCard(
                     title: 'Accepted & Queued',
                     value: '$acceptedCount',
@@ -867,13 +1279,84 @@ class _AgentDashboardState extends State<AgentDashboard>
                   ),
                 ],
               ),
+              LoadChart(title: 'Dispatch activity', data: {
+                'Pending': pendingCount,
+                'Queued': acceptedCount + assignedCount,
+                'On the road': activeCount,
+                'Delivered': completedCount
+              }),
               const SizedBox(height: AppDimensions.spacingLg),
+
+              SectionHeader(
+                title: 'Incoming Transport Requests',
+                subtitle: '${_openRequests.length} open requests from farmers',
+              ),
+              const SizedBox(height: AppDimensions.spacingSm),
+              if (_openRequests.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: AppDimensions.spacingMd),
+                  child: Text('No open farmer requests need a quotation.'),
+                )
+              else
+                ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _openRequests.length,
+                  itemBuilder: (ctx, idx) =>
+                      _buildOpenRequestCard(_openRequests[idx]),
+                ),
+              if (_providerRejections.isNotEmpty) ...[
+                const SizedBox(height: AppDimensions.spacingMd),
+                SectionHeader(
+                  title: 'Rejected for This Provider',
+                  subtitle: '${_providerRejections.length} provider decisions',
+                ),
+                const SizedBox(height: AppDimensions.spacingSm),
+                for (final rejection in _providerRejections)
+                  Card(
+                    margin:
+                        const EdgeInsets.only(bottom: AppDimensions.spacingSm),
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppDimensions.spacingMd),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${rejection['cropName'] ?? 'Produce'} · ${rejection['quantityTonnes'] ?? '—'} tonnes',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                              StatusBadge(
+                                status: (rejection['requestStatus'] ?? 'OPEN')
+                                    .toString(),
+                                size: StatusBadgeSize.small,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                              '${rejection['pickupAddress'] ?? 'Pickup'} → ${rejection['destinationAddress'] ?? 'Destination'}'),
+                          Text(
+                            'Provider rejection: ${(rejection['reason'] as String?)?.trim().isNotEmpty == true ? rejection['reason'] : 'No reason provided'}',
+                          ),
+                          Text(
+                              'Request remains ${rejection['requestStatus'] ?? 'OPEN'}'),
+                          if (rejection['createdAt'] != null)
+                            Text('Rejected: ${_date(rejection['createdAt'])}'),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
 
               // Pending Requests Section
               SectionHeader(
-                title: 'Incoming Transport Requests',
-                subtitle:
-                    '$pendingCount requests requiring evaluation & driver assignment',
+                title: 'Booking Requests',
+                subtitle: '$pendingCount bookings awaiting provider review',
                 trailing: pendingCount > 0
                     ? Container(
                         padding: const EdgeInsets.symmetric(
@@ -902,8 +1385,7 @@ class _AgentDashboardState extends State<AgentDashboard>
                 const AppEmptyState(
                   icon: Icons.done_all_rounded,
                   title: 'No Pending Requests',
-                  message:
-                      'No requests await review in this view. Select all provider bookings to check other loads.',
+                  message: 'No bookings await provider review.',
                 )
               else
                 ListView.builder(
@@ -917,6 +1399,134 @@ class _AgentDashboardState extends State<AgentDashboard>
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildOpenRequestCard(Map<String, dynamic> request) {
+    final pickup = request['pickupLocation'] is Map
+        ? request['pickupLocation'] as Map
+        : const {};
+    final destination = request['destination'] is Map
+        ? request['destination'] as Map
+        : const {};
+    final crop = request['cropId'] is Map ? request['cropId'] as Map : const {};
+    final cropName = request['cropName'] ?? crop['name'] ?? 'Produce';
+    final quantity = request['quantityTonnes'];
+    final token = context.read<AuthService>().token;
+    final requestId = (request['id'] ?? request['_id'])?.toString();
+    return Card(
+      margin: const EdgeInsets.only(bottom: AppDimensions.spacingSm),
+      child: Padding(
+        padding: const EdgeInsets.all(AppDimensions.spacingMd),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text('$cropName · ${quantity ?? '—'} tonnes',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            StatusBadge(
+                status: (request['status'] ?? 'OPEN').toString(),
+                size: StatusBadgeSize.small),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+              '${pickup['address'] ?? 'Pickup'} → ${destination['address'] ?? 'Destination'}'),
+          if (request['preferredVehicleType'] != null)
+            Text('Vehicle: ${request['preferredVehicleType']}'),
+          if (request['deliveryDeadline'] != null)
+            Text('Delivery deadline: ${_date(request['deliveryDeadline'])}'),
+          const SizedBox(height: 8),
+          if (token == null || requestId == null)
+            const Text('Estimated tariff is unavailable for this request.')
+          else
+            FutureBuilder<double>(
+              future: _requestTariff(request, token),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 6),
+                    child:
+                        Text('Estimated transportation tariff: Calculating…'),
+                  );
+                }
+                if (snapshot.hasError || snapshot.data == null) {
+                  final message = snapshot.error
+                          ?.toString()
+                          .replaceFirst('Exception: ', '') ??
+                      'Tariff could not be calculated.';
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          'Estimated transportation tariff unavailable: $message'),
+                      TextButton.icon(
+                        onPressed: () {
+                          _requestTariffFutures.remove(requestId);
+                          _requestDistanceLabels.remove(requestId);
+                          setState(() {});
+                        },
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry tariff estimate'),
+                      ),
+                    ],
+                  );
+                }
+                final tariff = snapshot.data!;
+                final vehicleType = _requestPricingVehicleType(request);
+                final alreadyQuoted = _quotedRequestIds.contains(requestId);
+                final canAccept = _requestHasAvailableVehicle(request);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Estimated transportation tariff: ${_money(tariff)}${vehicleType == null ? '' : ' · $vehicleType'}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    if (_requestDistanceLabels[requestId] != null)
+                      Text(_requestDistanceLabels[requestId]!,
+                          style: const TextStyle(
+                              fontSize: 12, color: AppColors.textMuted)),
+                    const SizedBox(height: 8),
+                    if (alreadyQuoted)
+                      const Align(
+                        alignment: Alignment.centerRight,
+                        child: Chip(
+                            label: Text('Quotation sent · awaiting Farmer')),
+                      )
+                    else
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _saving
+                                ? null
+                                : () => _rejectIncomingRequest(request),
+                            icon: const Icon(Icons.close_rounded),
+                            label: const Text('Reject Request'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _saving || !canAccept
+                                ? null
+                                : () => _acceptIncomingRequest(request),
+                            icon: const Icon(Icons.check_rounded),
+                            label: const Text('Accept Request'),
+                          ),
+                        ],
+                      ),
+                    if (!alreadyQuoted && !canAccept)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Text(
+                            'No suitable available provider vehicle is currently ready for this request.'),
+                      ),
+                  ],
+                );
+              },
+            ),
+        ]),
       ),
     );
   }
@@ -1293,103 +1903,17 @@ class _AgentDashboardState extends State<AgentDashboard>
 
   // --- COMPONENT CARDS ---
 
-  Widget _buildWelcomeCard(User? user, int pendingCount) {
-    return Container(
-      padding: const EdgeInsets.all(AppDimensions.spacingLg),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.primaryGreen, AppColors.secondaryGreen],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 12,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CircleAvatar(
-                radius: 26,
-                backgroundColor: Colors.white.withValues(alpha: 0.2),
-                child: const Icon(Icons.hub_rounded,
-                    color: Colors.white, size: 28),
-              ),
-              const SizedBox(width: 14),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    user?.fullName ?? 'Priya Sharma',
-                    style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white),
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          'LOGISTICS AGENT',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        user?.phone ?? '+919000000003',
-                        style: const TextStyle(
-                            color: Colors.white70, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
-              border: Border.all(color: Colors.white24),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.notifications_active_rounded,
-                    color: Colors.amberAccent, size: 18),
-                const SizedBox(width: 8),
-                Text(
-                  pendingCount > 0
-                      ? '$pendingCount pending evaluation'
-                      : 'All clear! No pending tasks',
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildWelcomeCard(User? user, int pendingCount) => WorkspaceHeader(
+      role: 'LOGISTICS AGENT',
+      name: user?.fullName ?? 'Agent',
+      detail: [
+        if (user != null) user.phone,
+        pendingCount == 0
+            ? 'No pending requests'
+            : '$pendingCount pending review'
+      ].join('  ·  '),
+      completed: _bookings.where((b) => b.status == 'DELIVERED').length,
+      total: _bookings.length);
 
   Widget _buildBookingCard(TransportBooking b,
       {required bool showQuickActions}) {
@@ -1488,11 +2012,12 @@ class _AgentDashboardState extends State<AgentDashboard>
                         const Icon(Icons.eco_rounded,
                             size: 14, color: AppColors.primaryGreen),
                         const SizedBox(width: 4),
-                        Text(
+                        Flexible(
+                            child: Text(
                           '${b.cropName ?? "Produce"} • ${b.totalWeightKg.toStringAsFixed(0)} kg',
                           style: const TextStyle(
                               fontSize: 12, color: AppColors.textBody),
-                        ),
+                        )),
                       ],
                     ),
                     Row(
@@ -1501,11 +2026,12 @@ class _AgentDashboardState extends State<AgentDashboard>
                         const Icon(Icons.local_shipping_outlined,
                             size: 14, color: AppColors.textMuted),
                         const SizedBox(width: 4),
-                        Text(
+                        Flexible(
+                            child: Text(
                           b.vehicleTypeRequired,
                           style: const TextStyle(
                               fontSize: 12, color: AppColors.textMuted),
-                        ),
+                        )),
                       ],
                     ),
                     Row(
@@ -1713,21 +2239,26 @@ class _AgentDashboardState extends State<AgentDashboard>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Top: Ref & Status
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(Icons.local_shipping_rounded,
                         color: AppColors.primaryGreen, size: 20),
                     const SizedBox(width: 8),
-                    Text(
+                    Flexible(
+                        child: Text(
                       'Trip #${tripId.substring(0, tripId.length > 8 ? 8 : tripId.length)}',
                       style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 15,
                           color: AppColors.textDark),
-                    ),
+                    )),
                   ],
                 ),
                 StatusBadge(status: b.status, size: StatusBadgeSize.small),

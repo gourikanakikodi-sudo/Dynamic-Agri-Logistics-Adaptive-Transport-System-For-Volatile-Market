@@ -10,7 +10,7 @@ const router = Router();
 router.use(authenticate);
 
 // Historical report: Admin + Farmers can view
-router.get('/report', authorize(ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.FARMER, ROLES.BUYER, ROLES.AGENT), ctrl.getReport);
+router.get('/report', authorize(ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.FARMER, ROLES.AGENT), ctrl.getReport);
 
 // Side-by-side comparison for a specific open request (any authenticated user who owns it or admin)
 router.get('/compare/:requestId', ctrl.compareForRequest);

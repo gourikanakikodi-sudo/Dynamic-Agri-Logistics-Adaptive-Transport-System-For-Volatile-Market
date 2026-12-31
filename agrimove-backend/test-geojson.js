@@ -121,7 +121,7 @@ const run = async () => {
       email:    'badcoords@test.com',
       phone:    '9111111103',
       password: 'TestPass1',
-      role:     'BUYER',
+      role:     'FARMER',
       address:  { city: 'Mumbai', coordinates: { type: 'Point' } }, // Missing array
     });
     await u3.save();

@@ -9,13 +9,11 @@ void main() {
     expect(UserRoleExtension.fromString('FARMER'), UserRole.farmer);
     expect(UserRoleExtension.fromString('AGENT'), UserRole.agent);
     expect(UserRoleExtension.fromString('DRIVER'), UserRole.driver);
-    expect(UserRoleExtension.fromString('RECEIVER'), UserRole.receiver);
     expect(UserRoleExtension.fromString('ADMIN'), UserRole.admin);
 
     expect(UserRole.farmer.toShortString(), 'FARMER');
     expect(UserRole.agent.toShortString(), 'AGENT');
     expect(UserRole.driver.toShortString(), 'DRIVER');
-    expect(UserRole.receiver.toShortString(), 'RECEIVER');
     expect(UserRole.admin.toShortString(), 'ADMIN');
   });
 
@@ -132,8 +130,6 @@ void main() {
       'id': 'conf-001',
       'tripId': 'trip-001',
       'bookingId': 'bk-001',
-      'receiverId': 'usr-receiver-001',
-      'receiverName': 'Bengaluru Fresh Produce Hub',
       'receivedQuantity': 4980.0,
       'conditionRating': 'EXCELLENT',
       'issueNotes': '20kg slight weight loss due to drying in transit',

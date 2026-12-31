@@ -1,3 +1,4 @@
+import '../widgets/shipment_records.dart';
 // ignore_for_file: use_build_context_synchronously
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -9,11 +10,6 @@ import '../services/api_service.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/widgets.dart';
-
-// ─── Admin accent (purple) kept separate from green brand ───────────────────
-const Color _kPurple = Color(0xFF5B21B6);
-const Color _kPurpleLight = Color(0xFFEDE9FE);
-const Color _kPurpleMid = Color(0xFF7C3AED);
 
 /// Section IDs used by the side-nav.
 enum _AdminSection {
@@ -190,19 +186,16 @@ class _AdminDashboardState extends State<AdminDashboard> {
       _users.where((u) => u.role == UserRole.farmer).length;
   int get _totalDrivers =>
       _users.where((u) => u.role == UserRole.driver).length;
-  int get _totalAgents =>
-      _users.where((u) => u.role == UserRole.agent).length;
-  int get _totalReceivers =>
-      _users.where((u) => u.role == UserRole.receiver).length;
-  int get _totalAdmins =>
-      _users.where((u) => u.role == UserRole.admin).length;
+  int get _totalAgents => _users.where((u) => u.role == UserRole.agent).length;
+  int get _totalAdmins => _users.where((u) => u.role == UserRole.admin).length;
 
   int get _availableCrops =>
       _crops.where((c) => c.status.toUpperCase() == 'AVAILABLE').length;
   int get _soldCrops =>
       _crops.where((c) => c.status.toUpperCase() == 'SOLD').length;
-  int get _reservedCrops =>
-      _crops.where((c) => c.status.toUpperCase() == 'RESERVED').length;
+  int get _reservedCrops => _crops
+      .where((c) => ['BOOKED', 'RESERVED'].contains(c.status.toUpperCase()))
+      .length;
 
   int get _pendingBookings => _bookings
       .where((b) =>
@@ -215,9 +208,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
           b.status.toUpperCase() == 'ASSIGNED' ||
           b.status.toUpperCase() == 'ACCEPTED')
       .length;
-  int get _completedBookings => _bookings
-      .where((b) => b.status.toUpperCase() == 'DELIVERED')
-      .length;
+  int get _completedBookings =>
+      _bookings.where((b) => b.status.toUpperCase() == 'DELIVERED').length;
 
   int get _activeTrips => _trips
       .where((t) =>
@@ -226,7 +218,10 @@ class _AdminDashboardState extends State<AdminDashboard> {
           t.status != 'CANCELLED')
       .length;
 
-  bool get _apiHealthy => _healthInfo?['status'] == 'UP';
+  bool get _apiHealthy =>
+      const {'UP', 'HEALTHY'}.contains(
+        _healthInfo?['status']?.toString().toUpperCase(),
+      );
 
   // ═══════════════════════════════════════════════════════════════════════════
   // BUILD
@@ -246,7 +241,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
       drawer: isDesktop ? null : _buildDrawer(user, auth),
       appBar: _buildAppBar(user, auth, isDesktop, isTablet),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: _kPurple))
+          ? const Center(
+              child: CircularProgressIndicator(color: AppColors.primaryGreen))
           : _errorMessage != null
               ? _buildFullError()
               : isDesktop
@@ -269,7 +265,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
               padding: const EdgeInsets.all(12),
               child: Container(
                 decoration: BoxDecoration(
-                  color: _kPurple,
+                  color: AppColors.primaryGreen,
                   borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
                 ),
                 child: const Icon(Icons.admin_panel_settings_rounded,
@@ -289,7 +285,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 17,
-                color: _kPurple,
+                color: AppColors.primaryGreen,
                 letterSpacing: -0.3,
               ),
             ),
@@ -304,57 +300,66 @@ class _AdminDashboardState extends State<AdminDashboard> {
             ),
             const SizedBox(width: 24),
           ],
-          Text(
+          Expanded(
+              child: Text(
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             _section.label,
             style: const TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
               color: AppColors.textDark,
             ),
-          ),
+          )),
         ],
       ),
       actions: [
+        ShipmentRecords(auth.token ?? '', 'ADMIN', () => _loadAll()),
         // API health pill
-        GestureDetector(
-          onTap: _pingHealth,
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: _apiHealthy
-                  ? AppColors.successLight
-                  : AppColors.errorLight,
-              borderRadius: BorderRadius.circular(AppDimensions.radiusPill),
-              border: Border.all(
-                color: _apiHealthy
-                    ? AppColors.successGreen.withValues(alpha: 0.4)
-                    : AppColors.errorRed.withValues(alpha: 0.4),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle,
-                    size: 7,
+        Tooltip(
+            message: _apiHealthy ? 'API UP' : 'API DOWN',
+            child: GestureDetector(
+              onTap: _pingHealth,
+              child: Container(
+                margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: _apiHealthy
+                      ? AppColors.successLight
+                      : AppColors.errorLight,
+                  borderRadius: BorderRadius.circular(AppDimensions.radiusPill),
+                  border: Border.all(
                     color: _apiHealthy
-                        ? AppColors.successGreen
-                        : AppColors.errorRed),
-                const SizedBox(width: 5),
-                Text(
-                  _apiHealthy ? 'API UP' : 'API DOWN',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: _apiHealthy
-                        ? AppColors.successGreen
-                        : AppColors.errorRed,
+                        ? AppColors.successGreen.withValues(alpha: 0.4)
+                        : AppColors.errorRed.withValues(alpha: 0.4),
                   ),
                 ),
-              ],
-            ),
-          ),
-        ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle,
+                        size: 7,
+                        color: _apiHealthy
+                            ? AppColors.successGreen
+                            : AppColors.errorRed),
+                    if (MediaQuery.sizeOf(context).width >= 480) ...[
+                      const SizedBox(width: 5),
+                      Text(
+                        _apiHealthy ? 'API UP' : 'API DOWN',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: _apiHealthy
+                              ? AppColors.successGreen
+                              : AppColors.errorRed,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            )),
         IconButton(
           icon: const Icon(Icons.refresh_rounded),
           tooltip: 'Refresh all data',
@@ -387,11 +392,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
               width: double.infinity,
               padding: const EdgeInsets.all(AppDimensions.spacingLg),
               decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [_kPurpleMid, _kPurple],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
+                color: AppColors.primaryGreen,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -414,8 +415,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                   const SizedBox(height: 2),
                   const Text(
                     'AgriMove Admin',
-                    style:
-                        TextStyle(color: Colors.white70, fontSize: 12),
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 ],
               ),
@@ -423,8 +423,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
             const SizedBox(height: 8),
             Expanded(
               child: ListView(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 children: _AdminSection.values
                     .map((s) => _navTile(s, onTap: () {
                           setState(() => _section = s);
@@ -453,27 +452,28 @@ class _AdminDashboardState extends State<AdminDashboard> {
     return Container(
       margin: const EdgeInsets.only(bottom: 2),
       decoration: BoxDecoration(
-        color: selected ? _kPurpleLight : Colors.transparent,
+        color: selected ? AppColors.lightGreen : Colors.transparent,
         borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
       ),
-      child: ListTile(
-        dense: true,
-        leading: Icon(s.icon,
-            size: 20,
-            color: selected ? _kPurple : AppColors.textMuted),
-        title: Text(
-          s.label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight:
-                selected ? FontWeight.bold : FontWeight.w500,
-            color: selected ? _kPurple : AppColors.textBody,
-          ),
-        ),
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.radiusMd)),
-        onTap: onTap ?? () => setState(() => _section = s),
-      ),
+      child: Material(
+          color: Colors.transparent,
+          child: ListTile(
+            dense: true,
+            leading: Icon(s.icon,
+                size: 20,
+                color: selected ? AppColors.primaryGreen : AppColors.textMuted),
+            title: Text(
+              s.label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                color: selected ? AppColors.primaryGreen : AppColors.textBody,
+              ),
+            ),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppDimensions.radiusMd)),
+            onTap: onTap ?? () => setState(() => _section = s),
+          )),
     );
   }
 
@@ -501,9 +501,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
                   children: [
                     const CircleAvatar(
                       radius: 18,
-                      backgroundColor: _kPurpleLight,
+                      backgroundColor: AppColors.lightGreen,
                       child: Icon(Icons.person_rounded,
-                          color: _kPurple, size: 18),
+                          color: AppColors.primaryGreen, size: 18),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -530,12 +530,11 @@ class _AdminDashboardState extends State<AdminDashboard> {
               const Divider(height: 1, color: AppColors.borderLight),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                   child: ListView(
-                    children: _AdminSection.values
-                        .map((s) => _navTile(s))
-                        .toList(),
+                    children:
+                        _AdminSection.values.map((s) => _navTile(s)).toList(),
                   ),
                 ),
               ),
@@ -600,7 +599,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
   Widget _buildOverviewSection() {
     return RefreshIndicator(
       onRefresh: _loadAll,
-      color: _kPurple,
+      color: AppColors.primaryGreen,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(AppDimensions.spacingLg),
@@ -609,8 +608,13 @@ class _AdminDashboardState extends State<AdminDashboard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _sectionTitle('Platform Overview',
-                  'Live metrics from the agrilogistics database'),
+              WorkspaceHeader(
+                  role: 'ADMIN',
+                  name: 'Platform Overview',
+                  detail: context.watch<AuthService>().currentUser?.fullName ??
+                      'AgriMove Logistics',
+                  completed: _completedBookings,
+                  total: _bookings.length),
               const SizedBox(height: AppDimensions.spacingMd),
 
               // ── Row 1: User KPIs ─────────────────────────────────────
@@ -623,18 +627,19 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 spacing: AppDimensions.spacingMd,
                 runSpacing: AppDimensions.spacingMd,
                 children: [
-                  _kpi('Total', '$_totalUsers',
-                      Icons.people_rounded, _kPurple),
-                  _kpi('Farmers', '$_totalFarmers',
-                      Icons.agriculture_rounded, AppColors.primaryGreen),
-                  _kpi('Agents', '$_totalAgents',
-                      Icons.business_center_rounded, AppColors.infoBlue),
+                  _kpi('Total', '$_totalUsers', Icons.people_rounded,
+                      AppColors.primaryGreen),
+                  _kpi('Farmers', '$_totalFarmers', Icons.agriculture_rounded,
+                      AppColors.primaryGreen),
+                  _kpi('Agents', '$_totalAgents', Icons.business_center_rounded,
+                      AppColors.infoBlue),
                   _kpi('Drivers', '$_totalDrivers',
                       Icons.local_shipping_rounded, AppColors.warningAmber),
-                  _kpi('Receivers', '$_totalReceivers',
-                      Icons.warehouse_rounded, const Color(0xFF0D9488)),
-                  _kpi('Admins', '$_totalAdmins',
-                      Icons.admin_panel_settings_rounded, _kPurpleMid),
+                  _kpi(
+                      'Admins',
+                      '$_totalAdmins',
+                      Icons.admin_panel_settings_rounded,
+                      AppColors.secondaryGreen),
                 ],
               ),
               const SizedBox(height: AppDimensions.spacingLg),
@@ -649,15 +654,17 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 spacing: AppDimensions.spacingMd,
                 runSpacing: AppDimensions.spacingMd,
                 children: [
-                  _kpi('Total Listings', '${_crops.length}',
-                      Icons.eco_rounded, AppColors.primaryGreen),
-                  _kpi('Available', '$_availableCrops',
+                  _kpi('Total Listings', '${_crops.length}', Icons.eco_rounded,
+                      AppColors.primaryGreen),
+                  _kpi(
+                      'Available',
+                      '$_availableCrops',
                       Icons.check_circle_outline_rounded,
                       AppColors.successGreen),
                   _kpi('Reserved', '$_reservedCrops',
                       Icons.bookmark_border_rounded, AppColors.warningAmber),
-                  _kpi('Sold', '$_soldCrops',
-                      Icons.sell_outlined, AppColors.textMuted),
+                  _kpi('Sold', '$_soldCrops', Icons.sell_outlined,
+                      AppColors.textMuted),
                 ],
               ),
               const SizedBox(height: AppDimensions.spacingLg),
@@ -680,8 +687,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
                       Icons.local_shipping_outlined, AppColors.primaryGreen),
                   _kpi('Completed', '$_completedBookings',
                       Icons.done_all_rounded, AppColors.successGreen),
-                  _kpi('Active Trips', '$_activeTrips',
-                      Icons.route_rounded, AppColors.infoBlue),
+                  _kpi('Active Trips', '$_activeTrips', Icons.route_rounded,
+                      AppColors.infoBlue),
                   _kpi('Deliveries', '${_confirmations.length}',
                       Icons.task_alt_rounded, AppColors.successGreen),
                 ],
@@ -709,68 +716,21 @@ class _AdminDashboardState extends State<AdminDashboard> {
     );
   }
 
-  Widget _kpi(String title, String value, IconData icon, Color color) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        border: Border.all(color: AppColors.borderLight),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      padding: const EdgeInsets.all(AppDimensions.spacingMd),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
-            ),
-            child: Icon(icon, color: color, size: 18),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 26,
-              color: color,
-              letterSpacing: -0.5,
-              height: 1,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 12,
-              color: AppColors.textMuted,
-              height: 1.3,
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _kpi(String title, String value, IconData icon, Color color) =>
+      AppStatCard(title: title, value: value, icon: icon, color: color);
 
   Widget _buildRoleDistributionBar() {
     final roles = [
       ('Farmers', _totalFarmers, AppColors.primaryGreen),
       ('Agents', _totalAgents, AppColors.infoBlue),
       ('Drivers', _totalDrivers, AppColors.warningAmber),
-      ('Receivers', _totalReceivers, const Color(0xFF0D9488)),
-      ('Admins', _totalAdmins, _kPurpleMid),
+      ('Admins', _totalAdmins, AppColors.secondaryGreen),
     ];
 
     return _DistributionBar(
       title: 'Users by Role',
-      items: roles
-          .map((r) => _DistItem(r.$1, r.$2, _totalUsers, r.$3))
-          .toList(),
+      items:
+          roles.map((r) => _DistItem(r.$1, r.$2, _totalUsers, r.$3)).toList(),
     );
   }
 
@@ -787,8 +747,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
       'AT_PICKUP': AppColors.warningAmber,
       'PICKED_UP': AppColors.warningAmber,
       'IN_TRANSIT': AppColors.primaryGreen,
-      'ARRIVED': const Color(0xFF0D9488),
-      'AT_DELIVERY': const Color(0xFF0D9488),
+      'ARRIVED': AppColors.secondaryGreen,
+      'AT_DELIVERY': AppColors.secondaryGreen,
       'DELIVERED': AppColors.successGreen,
       'COMPLETED': AppColors.successGreen,
       'CANCELLED': AppColors.errorRed,
@@ -797,10 +757,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
     return _DistributionBar(
       title: 'Trip Statuses',
       items: statusGroups.entries
-          .map((e) => _DistItem(
-              e.key.replaceAll('_', ' '),
-              e.value,
-              total,
+          .map((e) => _DistItem(e.key.replaceAll('_', ' '), e.value, total,
               colors[e.key] ?? AppColors.textMuted))
           .toList(),
     );
@@ -841,7 +798,6 @@ class _AdminDashboardState extends State<AdminDashboard> {
               DropdownMenuItem(value: 'FARMER', child: Text('Farmers')),
               DropdownMenuItem(value: 'AGENT', child: Text('Agents')),
               DropdownMenuItem(value: 'DRIVER', child: Text('Drivers')),
-              DropdownMenuItem(value: 'RECEIVER', child: Text('Receivers')),
               DropdownMenuItem(value: 'ADMIN', child: Text('Admins')),
             ],
             onFilter: (v) {
@@ -853,8 +809,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
           if (filtered.isEmpty)
             const AppEmptyState(
               title: 'No users found',
-              message:
-                  'No accounts match your search or filter criteria.',
+              message: 'No accounts match your search or filter criteria.',
               icon: Icons.people_outline_rounded,
             )
           else
@@ -873,8 +828,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
 
   Widget _buildUserCard(User u) {
     final color = _roleColor(u.role);
-    final initials =
-        u.fullName.isNotEmpty ? u.fullName[0].toUpperCase() : '?';
+    final initials = u.fullName.isNotEmpty ? u.fullName[0].toUpperCase() : '?';
     final shortId = u.id.length > 8
         ? u.id.substring(0, 8).toUpperCase()
         : u.id.toUpperCase();
@@ -895,9 +849,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
             backgroundColor: color.withValues(alpha: 0.15),
             child: Text(initials,
                 style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: color,
-                    fontSize: 16)),
+                    fontWeight: FontWeight.bold, color: color, fontSize: 16)),
           ),
           const SizedBox(width: AppDimensions.spacingMd),
           Expanded(
@@ -922,7 +874,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 _iconText(Icons.phone_rounded, AppColors.textMuted, u.phone),
                 if (u.email != null && u.email!.isNotEmpty) ...[
                   const SizedBox(height: 2),
-                  _iconText(Icons.email_outlined, AppColors.textMuted, u.email!),
+                  _iconText(
+                      Icons.email_outlined, AppColors.textMuted, u.email!),
                 ],
                 const SizedBox(height: 3),
                 Text('ID: $shortId…',
@@ -940,9 +893,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
               message: u.isActive ? 'Active' : 'Inactive',
               child: Icon(Icons.circle,
                   size: 9,
-                  color: u.isActive
-                      ? AppColors.successGreen
-                      : AppColors.errorRed),
+                  color:
+                      u.isActive ? AppColors.successGreen : AppColors.errorRed),
             ),
           ),
         ],
@@ -981,10 +933,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
             filterItems: const [
               DropdownMenuItem(value: 'ALL', child: Text('All Statuses')),
               DropdownMenuItem(value: 'AVAILABLE', child: Text('Available')),
-              DropdownMenuItem(value: 'RESERVED', child: Text('Reserved')),
+              DropdownMenuItem(value: 'BOOKED', child: Text('Reserved')),
               DropdownMenuItem(value: 'SOLD', child: Text('Sold')),
-              DropdownMenuItem(value: 'CANCELLED', child: Text('Cancelled')),
-              DropdownMenuItem(value: 'EXPIRED', child: Text('Expired')),
+              DropdownMenuItem(value: 'INACTIVE', child: Text('Inactive')),
             ],
             onFilter: (v) {
               if (v != null) setState(() => _cropStatusFilter = v);
@@ -1056,10 +1007,10 @@ class _AdminDashboardState extends State<AdminDashboard> {
                       ],
                     ),
                     const SizedBox(height: 3),
-                    _iconText(Icons.person_outline_rounded,
-                        AppColors.textMuted, c.farmerName ?? 'Farmer'),
-                    _iconText(Icons.location_on_outlined,
-                        AppColors.textMuted, c.location),
+                    _iconText(Icons.person_outline_rounded, AppColors.textMuted,
+                        c.farmerName ?? 'Farmer'),
+                    _iconText(Icons.location_on_outlined, AppColors.textMuted,
+                        c.location),
                   ],
                 ),
               ),
@@ -1070,8 +1021,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
             spacing: 24,
             runSpacing: 6,
             children: [
-              _labelValue('Volume',
-                  '${c.quantityKg.toStringAsFixed(0)} ${c.unit}',
+              _labelValue(
+                  'Volume', '${c.quantityKg.toStringAsFixed(0)} ${c.unit}',
                   color: AppColors.textDark),
               _labelValue('Price',
                   '₹${c.askingPricePerKg.toStringAsFixed(0)}/${c.unit}',
@@ -1196,8 +1147,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 _iconText(Icons.person_outline_rounded, AppColors.textMuted,
                     'Requester: ${b.requesterName}'),
               if (b.cropName != null)
-                _iconText(Icons.eco_outlined, AppColors.primaryGreen,
-                    b.cropName!),
+                _iconText(
+                    Icons.eco_outlined, AppColors.primaryGreen, b.cropName!),
               _iconText(Icons.scale_rounded, AppColors.textMuted,
                   '${b.totalWeightKg.toStringAsFixed(0)} kg'),
               _iconText(Icons.local_shipping_outlined, AppColors.textMuted,
@@ -1206,7 +1157,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
           ),
           if (b.driverName != null && b.driverName!.isNotEmpty) ...[
             const SizedBox(height: 4),
-            _iconText(Icons.drive_eta_rounded, AppColors.infoBlue,
+            _iconText(
+                Icons.drive_eta_rounded,
+                AppColors.infoBlue,
                 'Driver: ${b.driverName}'
                 '${b.vehiclePlate != null ? '  •  ${b.vehiclePlate}' : ''}'),
           ],
@@ -1323,7 +1276,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
           const SizedBox(height: 8),
 
           // Driver + vehicle
-          _iconText(Icons.person_outline_rounded, AppColors.textMuted,
+          _iconText(
+              Icons.person_outline_rounded,
+              AppColors.textMuted,
               'Driver: ${t.driverName ?? 'N/A'}'
               '  •  ${t.vehiclePlate ?? 'N/A'}'),
 
@@ -1341,13 +1296,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
           const SizedBox(height: 8),
           Row(
             children: [
-              _labelValue('Tariff',
-                  '₹${t.price.toStringAsFixed(0)}',
+              _labelValue('Tariff', '₹${t.price.toStringAsFixed(0)}',
                   color: AppColors.primaryGreen),
               const SizedBox(width: 20),
               if (t.totalWeightKg != null)
-                _labelValue('Cargo',
-                    '${t.totalWeightKg!.toStringAsFixed(0)} kg',
+                _labelValue(
+                    'Cargo', '${t.totalWeightKg!.toStringAsFixed(0)} kg',
                     color: AppColors.textDark),
             ],
           ),
@@ -1366,7 +1320,6 @@ class _AdminDashboardState extends State<AdminDashboard> {
       return q.isEmpty ||
           (c.cropName?.toLowerCase().contains(q) ?? false) ||
           (c.driverName?.toLowerCase().contains(q) ?? false) ||
-          (c.receiverName?.toLowerCase().contains(q) ?? false) ||
           (c.vehiclePlate?.toLowerCase().contains(q) ?? false) ||
           c.tripId.toLowerCase().contains(q);
     }).toList();
@@ -1381,7 +1334,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
 
           // Search only (no status filter — all are DELIVERED)
           _searchBar(
-            hint: 'Search by crop, driver, receiver or vehicle…',
+            hint: 'Search by crop, driver or vehicle…',
             value: _deliverySearch,
             onChanged: (v) => setState(() => _deliverySearch = v),
           ),
@@ -1455,13 +1408,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
             ],
           ),
           const Divider(height: 16, color: AppColors.borderLight),
-
           Wrap(
             spacing: 20,
             runSpacing: 4,
             children: [
-              _labelValue('Received',
-                  '${c.receivedQuantity.toStringAsFixed(0)} kg',
+              _labelValue(
+                  'Received', '${c.receivedQuantity.toStringAsFixed(0)} kg',
                   color: AppColors.successGreen),
               if (c.expectedQuantityKg != null)
                 _labelValue('Expected',
@@ -1470,10 +1422,10 @@ class _AdminDashboardState extends State<AdminDashboard> {
             ],
           ),
           const SizedBox(height: 6),
-          _iconText(Icons.person_outline_rounded, AppColors.textMuted,
-              'Receiver: ${c.receiverName ?? 'N/A'}'),
           if (c.driverName != null)
-            _iconText(Icons.drive_eta_rounded, AppColors.textMuted,
+            _iconText(
+                Icons.drive_eta_rounded,
+                AppColors.textMuted,
                 'Driver: ${c.driverName}'
                 '${c.vehiclePlate != null ? '  •  ${c.vehiclePlate}' : ''}'),
           if (c.origin != null)
@@ -1553,10 +1505,10 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 icon: const Icon(Icons.add_rounded, size: 16),
                 label: const Text('Add Setting'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: _kPurple,
+                  backgroundColor: AppColors.primaryGreen,
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   textStyle: const TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w600),
                 ),
@@ -1564,12 +1516,10 @@ class _AdminDashboardState extends State<AdminDashboard> {
             ],
           ),
           const SizedBox(height: AppDimensions.spacingMd),
-
           if (_configs.isEmpty)
             const AppEmptyState(
               title: 'No configurations',
-              message:
-                  'No system configuration keys have been created yet.',
+              message: 'No system configuration keys have been created yet.',
               icon: Icons.tune_rounded,
             )
           else
@@ -1589,8 +1539,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
   Widget _buildConfigCard(Map<String, dynamic> c) {
     final key = (c['key'] ?? '').toString();
     final val = (c['value'] ?? '').toString();
-    final desc =
-        (c['description'] ?? 'No description provided').toString();
+    final desc = (c['description'] ?? 'No description provided').toString();
     final updatedAt = (c['updatedAt'] ?? '').toString();
 
     return Container(
@@ -1616,7 +1565,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
               ),
               IconButton(
                 icon: const Icon(Icons.edit_rounded,
-                    color: _kPurple, size: 20),
+                    color: AppColors.primaryGreen, size: 20),
                 tooltip: 'Edit',
                 onPressed: () => _showConfigEditDialog(config: c),
               ),
@@ -1627,14 +1576,14 @@ class _AdminDashboardState extends State<AdminDashboard> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: _kPurpleLight,
+              color: AppColors.lightGreen,
               borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
             ),
             child: Text('Value: $val',
                 style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 14,
-                    color: _kPurple)),
+                    color: AppColors.primaryGreen)),
           ),
           const SizedBox(height: 8),
           Text(desc,
@@ -1643,8 +1592,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
           if (updatedAt.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text('Last updated: $updatedAt',
-                style: const TextStyle(
-                    fontSize: 10, color: AppColors.textSubtle)),
+                style:
+                    const TextStyle(fontSize: 10, color: AppColors.textSubtle)),
           ],
         ],
       ),
@@ -1660,8 +1609,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
     final formKey = GlobalKey<FormState>();
     final keyCtrl = TextEditingController(text: config?['key'] ?? '');
     final valCtrl = TextEditingController(text: config?['value'] ?? '');
-    final descCtrl =
-        TextEditingController(text: config?['description'] ?? '');
+    final descCtrl = TextEditingController(text: config?['description'] ?? '');
 
     showDialog(
       context: context,
@@ -1676,7 +1624,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.tune_rounded, color: _kPurple, size: 20),
+                    const Icon(Icons.tune_rounded,
+                        color: AppColors.primaryGreen, size: 20),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1708,7 +1657,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                             labelText: 'Setting Key *',
                             hintText: 'e.g. SURCHARGE_RATE',
                             prefixIcon: Icon(Icons.vpn_key_outlined,
-                                color: _kPurple),
+                                color: AppColors.primaryGreen),
                           ),
                           validator: (v) => v == null || v.trim().isEmpty
                               ? 'Key is required'
@@ -1720,8 +1669,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
                         controller: valCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Value *',
-                          prefixIcon:
-                              Icon(Icons.edit_outlined, color: _kPurple),
+                          prefixIcon: Icon(Icons.edit_outlined,
+                              color: AppColors.primaryGreen),
                         ),
                         validator: (v) {
                           if (v == null || v.trim().isEmpty) {
@@ -1769,12 +1718,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
                     const SizedBox(width: 10),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: _kPurple,
+                          backgroundColor: AppColors.primaryGreen,
                           foregroundColor: Colors.white),
                       onPressed: () async {
                         if (formKey.currentState!.validate()) {
-                          final auth = Provider.of<AuthService>(context,
-                              listen: false);
+                          final auth =
+                              Provider.of<AuthService>(context, listen: false);
                           if (auth.token == null) return;
                           final key = isNew
                               ? keyCtrl.text.trim().toUpperCase()
@@ -1789,8 +1738,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
                               Navigator.pop(ctx);
                               ScaffoldMessenger.of(context)
                                   .showSnackBar(SnackBar(
-                                content: Text(
-                                    'Config "$key" saved successfully!'),
+                                content:
+                                    Text('Config "$key" saved successfully!'),
                                 backgroundColor: AppColors.successGreen,
                                 behavior: SnackBarBehavior.floating,
                               ));
@@ -1828,7 +1777,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
   Widget _sectionScroll({required Widget child}) {
     return RefreshIndicator(
       onRefresh: _loadAll,
-      color: _kPurple,
+      color: AppColors.primaryGreen,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(AppDimensions.spacingLg),
@@ -1852,8 +1801,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 letterSpacing: -0.3)),
         const SizedBox(height: 2),
         Text(subtitle,
-            style: const TextStyle(
-                fontSize: 13, color: AppColors.textMuted)),
+            style: const TextStyle(fontSize: 13, color: AppColors.textMuted)),
       ],
     );
   }
@@ -1885,7 +1833,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
       children: [
         SizedBox(
           width: 300,
-          child: _searchBar(hint: searchHint, value: searchValue, onChanged: onSearch),
+          child: _searchBar(
+              hint: searchHint, value: searchValue, onChanged: onSearch),
         ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
@@ -1919,8 +1868,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
   }) {
     return TextField(
       controller: TextEditingController(text: value)
-        ..selection =
-            TextSelection.collapsed(offset: value.length),
+        ..selection = TextSelection.collapsed(offset: value.length),
       decoration: InputDecoration(
         hintText: hint,
         prefixIcon:
@@ -1977,9 +1925,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       ),
       child: Text(role.toShortString(),
           style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              color: color)),
+              fontSize: 11, fontWeight: FontWeight.bold, color: color)),
     );
   }
 
@@ -1996,8 +1942,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
           const SizedBox(width: 5),
           Expanded(
             child: Text(text,
-                style: const TextStyle(
-                    fontSize: 12, color: AppColors.textMuted)),
+                style:
+                    const TextStyle(fontSize: 12, color: AppColors.textMuted)),
           ),
         ],
       ),
@@ -2010,8 +1956,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(label,
-            style: const TextStyle(
-                fontSize: 10, color: AppColors.textSubtle)),
+            style: const TextStyle(fontSize: 10, color: AppColors.textSubtle)),
         Text(value,
             style: TextStyle(
                 fontSize: 14,
@@ -2046,7 +1991,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
         ),
         Padding(
           padding: const EdgeInsets.only(left: 6),
-          child: Container(height: 12, width: 1.5, color: AppColors.borderLight),
+          child:
+              Container(height: 12, width: 1.5, color: AppColors.borderLight),
         ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2075,15 +2021,13 @@ class _AdminDashboardState extends State<AdminDashboard> {
   Color _roleColor(UserRole role) {
     switch (role) {
       case UserRole.admin:
-        return _kPurple;
+        return AppColors.primaryGreen;
       case UserRole.farmer:
         return AppColors.primaryGreen;
       case UserRole.agent:
         return AppColors.infoBlue;
       case UserRole.driver:
         return AppColors.warningAmber;
-      case UserRole.receiver:
-        return const Color(0xFF0D9488);
     }
   }
 

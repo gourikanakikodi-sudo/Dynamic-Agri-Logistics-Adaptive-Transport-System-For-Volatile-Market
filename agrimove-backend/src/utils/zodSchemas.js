@@ -12,6 +12,7 @@
  */
 
 const { z } = require('zod');
+const normalizeIndianPhone = require('./normalizeIndianPhone');
 
 // ─── Primitive field schemas ───────────────────────────────────────────────────
 
@@ -33,12 +34,7 @@ const zPassword = z
 const zPhone = z
   .string({ required_error: 'Phone number is required' })
   .trim()
-  .transform((phone) => {
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length === 12 && digits.startsWith('91')) {return digits.slice(2);}
-    if (digits.length === 11 && digits.startsWith('0')) {return digits.slice(1);}
-    return digits;
-  })
+  .transform(normalizeIndianPhone)
   .refine(
     (phone) => /^[6-9]\d{9}$/.test(phone),
     'Please provide a valid 10-digit Indian mobile number'

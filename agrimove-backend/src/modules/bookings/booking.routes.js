@@ -8,7 +8,7 @@ const validate     = require('../../middlewares/validate.middleware');
 const { createBookingSchema, reasonSchema, listBookingsQuerySchema } = require('./booking.validator');
 const { ROLES }    = require('../../constants/roles.constants');
 
-const FARMER_ROLES   = [ROLES.FARMER, ROLES.BUYER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
+const FARMER_ROLES   = [ROLES.FARMER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
 const PROVIDER_ROLES = [ROLES.LOGISTICS_PROVIDER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
 
 const router = Router();

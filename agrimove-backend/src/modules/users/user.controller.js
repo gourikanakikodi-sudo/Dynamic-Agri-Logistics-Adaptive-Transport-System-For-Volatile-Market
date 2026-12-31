@@ -153,7 +153,30 @@ const changePassword = asyncHandler(async (req, res) => {
   );
 });
 
+// Admins may assign an operational role only before a profile or shipment is linked.
+const assignRole = asyncHandler(async (req, res) => {
+  const { pgPool } = require('../../config/postgres');
+  const ApiError = require('../../utils/ApiError');
+  const { role } = req.body;
+  if (!['FARMER','DRIVER','AGENT'].includes(role))
+    throw new ApiError(400, 'Choose an operational role.');
+  const result = await pgPool.query(`UPDATE users u SET role=$2,allowed_roles=ARRAY[$2::user_role]
+    WHERE u.id=$1 AND NOT u.is_deleted AND u.role IN ('FARMER','DRIVER','AGENT')
+    AND NOT EXISTS (SELECT 1 FROM drivers WHERE user_id=u.id)
+    AND NOT EXISTS (SELECT 1 FROM logistics_providers WHERE user_id=u.id)
+    AND NOT EXISTS (SELECT 1 FROM farmer_crop_listings WHERE farmer_id=u.id)
+    AND NOT EXISTS (SELECT 1 FROM transport_requests WHERE requester_id=u.id)
+    RETURNING id,role`,[req.params.id,role]);
+  if (!result.rowCount) throw new ApiError(409, 'This account is protected or has linked work.');
+  require('../auditlog/auditlog.service').log({
+    eventType:'USER_PROFILE_UPDATED',actorId:req.user._id,actorRole:req.user.role,
+    targetId:req.params.id,targetModel:'User',description:'Assigned role '+role,ipAddress:req.ip
+  });
+  res.json(new ApiResponse(200,'Role updated.',result.rows[0]));
+});
+
 module.exports = {
+  assignRole,
   getMyProfile,
   updateProfile,
   uploadAvatar,

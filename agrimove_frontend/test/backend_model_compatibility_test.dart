@@ -1,19 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:farmer_logistics_mobile/models/booking.dart';
+import 'package:farmer_logistics_mobile/models/crop.dart';
 import 'package:farmer_logistics_mobile/models/trip.dart';
 import 'package:farmer_logistics_mobile/models/user.dart';
 
 void main() {
   group('PostgreSQL API model compatibility', () {
-    test('maps backend BUYER role to the original receiver role', () {
-      final user = User.fromJson({
-        'id': 'user-id',
-        'fullName': 'Receiver',
-        'role': 'BUYER',
-      });
-
-      expect(user.role, UserRole.receiver);
-      expect(user.role.toShortString(), 'RECEIVER');
+    test('rejects retired roles instead of opening a farmer dashboard', () {
+      expect(
+          () => UserRoleExtension.fromString('BUYER'), throwsFormatException);
     });
 
     test('maps backend booking lifecycle states to dashboard states', () {
@@ -29,6 +24,40 @@ void main() {
 
       expect(booking.status, 'ACCEPTED');
       expect(booking.totalWeightKg, 1500);
+    });
+
+    test('reads populated farmer identity from transport request records', () {
+      final request = TransportBooking.fromRequestJson({
+        'id': 'request-id',
+        'requesterId': {'id': 'farmer-id', 'fullName': 'Ravi Gowda'},
+        'cropName': 'Ragi',
+        'pickupLocation': {'address': 'Farm'},
+        'destination': {'address': 'Market'},
+        'quantityTonnes': 1.5,
+        'status': 'OPEN',
+      });
+
+      expect(request.requesterId, 'farmer-id');
+      expect(request.requesterName, 'Ravi Gowda');
+      expect(request.totalWeightKg, 1500);
+      expect(request.origin, 'Farm');
+    });
+
+    test('keeps listed, available and reserved crop quantities distinct', () {
+      final listing = CropListing.fromJson({
+        'id': 'listing-id',
+        'cropType': 'Ragi',
+        'quantityKg': 5000,
+        'availableQuantityKg': 3000,
+        'reservedQuantityKg': 0,
+        'askingPricePerKg': 30,
+        'location': 'Tumukuru, Karnataka',
+        'status': 'AVAILABLE',
+      });
+
+      expect(listing.quantityKg, 5000);
+      expect(listing.availableQuantityKg, 3000);
+      expect(listing.reservedQuantityKg, 0);
     });
 
     test('preserves granular trip stage from backend workflow data', () {

@@ -9,6 +9,35 @@ const { perishabilityScore } = require('../matching/scoring/perishabilityScore')
 const { WEIGHTS_BY_PERISHABILITY, DEFAULT_SPEED_KMH } = require('../matching/matching.config');
 const { calculateFare } = require('../../services/pricingService');
 const { z } = require('zod');
+const { sendPushNotification } = require('../notifications/notification.service');
+
+async function notifyDriverAssignment(tripId) {
+  const { rows: [assignment] } = await pgPool.query(
+    `SELECT t.id AS "tripId",t.booking_id AS "bookingId",t.request_id AS "requestId",
+       t.status,u.id AS "driverUserId"
+     FROM trips t JOIN drivers d ON d.id=t.driver_id JOIN users u ON u.id=d.user_id
+     WHERE t.id=$1`, [tripId]
+  );
+  if (!assignment) return;
+  const payload = {
+    tripId: assignment.tripId,
+    bookingId: assignment.bookingId,
+    requestId: assignment.requestId,
+    status: assignment.status,
+    assignedAt: new Date().toISOString(),
+  };
+  try {
+    const io = require('../../config/socket').getIO();
+    io?.to(`user:${assignment.driverUserId}`).emit('trip:assigned', payload);
+  } catch (_) {
+    // Assignment is committed; delivery notifications are best effort.
+  }
+  sendPushNotification(assignment.driverUserId, {
+    title: 'New Trip Assigned',
+    body: 'You have been assigned a new delivery trip.',
+    data: { type: 'trip:assigned', ...payload },
+  }).catch(() => {});
+}
 
 async function provider(db, actor, lock = false) {
   const {
@@ -86,7 +115,20 @@ const source = `FROM bookings b JOIN transport_requests r ON r.id=b.request_id A
   JOIN crops c ON c.id=r.crop_id`;
 async function dashboard(db, actor) {
   const id = await provider(db, actor);
-  const vehicles = await fleet(db, id);
+  const [vehicles, availableDriverResult] = await Promise.all([
+    fleet(db, id),
+    db.query(
+      `SELECT COUNT(*)::int AS count
+       FROM drivers d JOIN users u ON u.id=d.user_id
+       WHERE d.provider_id=$1 AND NOT d.is_deleted AND d.is_active
+         AND d.verification_status='VERIFIED' AND d.license_expiry>=CURRENT_DATE
+         AND d.availability='AVAILABLE' AND d.current_shipment_id IS NULL
+         AND u.status='ACTIVE' AND NOT u.is_deleted
+         AND NOT EXISTS (SELECT 1 FROM trips t
+           WHERE t.driver_id=d.id AND t.status IN ${live})`,
+      [id]
+    ),
+  ]);
   const { rows: bookings } = await db.query(
     `SELECT ${fields},f.full_name AS "requesterName",r.crop_name AS "cropName",
     r.pickup_address AS origin,r.destination_address AS destination,r.delivery_deadline AS "targetDeliveryDate",
@@ -121,7 +163,7 @@ async function dashboard(db, actor) {
         : Date.parse(b.targetDeliveryDate);
     b.eta = new Date(arrival + minutes * 60000);
   }
-  return { bookings, vehicles };
+  return { bookings, vehicles, availableDriverCount: availableDriverResult.rows[0].count };
 }
 const read = asyncHandler(async (req, res) =>
   res.json({ success: true, data: await dashboard(pgPool, req.user) })
@@ -213,6 +255,7 @@ async function operate(db, actor, bookingId, data) {
         [b.id, b.requestId, b.requesterId, pid, vehicleId, data.driverId]
       );
       tripId = newTrip.id;
+      await db.query("UPDATE transport_requests SET status='IN_TRANSIT' WHERE id=$1", [b.requestId]);
     }
     if (b.vehicleId !== vehicleId)
       await db.query(
@@ -263,6 +306,9 @@ async function change(actor, id, body) {
     await db.query('BEGIN');
     const tripId = await operate(db, actor, id, parsed.data);
     await db.query('COMMIT');
+    if (['dispatch', 'reassign'].includes(parsed.data.action)) {
+      await notifyDriverAssignment(tripId);
+    }
     return tripId;
   } catch (err) {
     await db.query('ROLLBACK');

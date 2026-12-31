@@ -5,7 +5,6 @@
  *
  * Populates realistic, fictional demo accounts for all stakeholder roles:
  *   - Farmers (12)
- *   - Buyers (4)
  *   - Logistics Providers (12)
  *   - Drivers (12, linked to providers and vehicles)
  *   - Agents (12)
@@ -49,14 +48,6 @@ const FARMERS = [
   { name: 'Prakash Reddy', email: 'farmer.prakash@example.com', phone: '9845110010', street: 'Silk & Veg Belt, Sidlaghatta', city: 'Chikkaballapura', state: 'Karnataka', pin: '562105', lng: 77.8631, lat: 13.3912 },
   { name: 'Shivakumar Swamy', email: 'farmer.shivakumar@example.com', phone: '9845110011', street: 'Coconut Processing Zone, Tiptur', city: 'Tumakuru', state: 'Karnataka', pin: '572201', lng: 76.4783, lat: 13.2575 },
   { name: 'Jayaramiah Patel', email: 'farmer.jayaram@example.com', phone: '9845110012', street: 'Kaveri Basin Farms, Hunsur', city: 'Mysuru', state: 'Karnataka', pin: '571105', lng: 76.2917, lat: 12.3089 },
-];
-
-// ── 2. Buyer Data (Agri-Processors & Wholesalers) ──────────────────────────────
-const BUYERS = [
-  { name: 'Rajeshwar Rao', company: 'Bengaluru Agri Foods Ltd', email: 'buyer.bengaluru@example.com', phone: '9845210001', street: 'Export Promotion Industrial Zone, Whitefield', city: 'Bengaluru', state: 'Karnataka', pin: '560066', lng: 77.7499, lat: 12.9698 },
-  { name: 'Divya Shridhar', company: 'Mysuru Organic Wholesale Mart', email: 'buyer.mysuru@example.com', phone: '9845210002', street: 'Trade Centre, Jayalakshmipuram', city: 'Mysuru', state: 'Karnataka', pin: '570012', lng: 76.6280, lat: 12.3240 },
-  { name: 'Chetan Joshi', company: 'Hubballi APMC Bulk Merchants', email: 'buyer.hubballi@example.com', phone: '9845210003', street: 'Amargol APMC Complex', city: 'Hubballi', state: 'Karnataka', pin: '580025', lng: 75.1240, lat: 15.3647 },
-  { name: 'Arvind Shenoy', company: 'Coastal Produce & Spices Exports', email: 'buyer.mangaluru@example.com', phone: '9845210004', street: 'Old Port Road, Bunder', city: 'Mangaluru', state: 'Karnataka', pin: '575001', lng: 74.8427, lat: 12.8687 },
 ];
 
 // ── 3. Logistics Provider Data (Fleet Operators & Transporters) ───────────────
@@ -384,16 +375,6 @@ async function seedDemoData() {
     }
     console.log(`  ✓ 12 Farmers seeded successfully.`);
 
-    // ── 2. Seed 4 Buyers ─────────────────────────────────────────────────────
-    console.log('\nSeeding 4 Buyers...');
-    const buyerIds = [];
-    for (const b of BUYERS) {
-      const uid = await upsertUser({ name: `${b.name} (${b.company})`, email: b.email, phone: b.phone, street: b.street, city: b.city, state: b.state, pin: b.pin, lng: b.lng, lat: b.lat, role: 'BUYER' });
-      buyerIds.push({ id: uid, ...b });
-      seededRoster.push({ role: 'BUYER', name: b.name, email: b.email, phone: b.phone, company: b.company, location: `${b.city}, Karnataka` });
-    }
-    console.log(`  ✓ 4 Buyers seeded successfully.`);
-
     // ── 3. Seed 12 Logistics Providers + Drivers + Vehicles ───────────────────
     console.log('\nSeeding 12 Logistics Providers, Fleet & Drivers...');
     const providerIds = [];
@@ -708,11 +689,6 @@ async function seedDemoData() {
     mdContent += `## 1. Farmers (12 Accounts)\n\n| Name | Email | Phone | Location |\n|---|---|---|---|\n`;
     for (const f of seededRoster.filter(r => r.role === 'FARMER')) {
       mdContent += `| ${f.name} | \`${f.email}\` | \`${f.phone}\` | ${f.location} |\n`;
-    }
-
-    mdContent += `\n## 2. Buyers (4 Accounts)\n\n| Name / Company | Email | Phone | Location |\n|---|---|---|---|\n`;
-    for (const b of seededRoster.filter(r => r.role === 'BUYER')) {
-      mdContent += `| ${b.name} | \`${b.email}\` | \`${b.phone}\` | ${b.location} |\n`;
     }
 
     mdContent += `\n## 3. Logistics Providers (12 Accounts)\n\n| Company | Owner Email | Phone | Fleet Details |\n|---|---|---|---|\n`;

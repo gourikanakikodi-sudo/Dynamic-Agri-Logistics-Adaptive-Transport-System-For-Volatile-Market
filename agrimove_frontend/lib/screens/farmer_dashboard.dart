@@ -1,3 +1,5 @@
+import 'dart:async';
+import '../widgets/shipment_records.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/crop.dart';
@@ -8,6 +10,9 @@ import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/widgets.dart';
 import 'live_tracking_screen.dart';
+
+String _formatQuantity(double quantity) =>
+    quantity.toStringAsFixed(quantity == quantity.roundToDouble() ? 0 : 2);
 
 String _formatPrice(double price) =>
     price.toStringAsFixed(price == price.roundToDouble() ? 0 : 2);
@@ -23,8 +28,13 @@ class _FarmerDashboardState extends State<FarmerDashboard>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   List<CropListing> _crops = [];
+  List<Map<String, dynamic>> _cropCatalogue = [];
   List<TransportBooking> _bookings = [];
+  final Map<String, List<Map<String, dynamic>>> _quotations = {};
+  final Map<String, List<Map<String, dynamic>>> _providerRejections = {};
+  final Map<String, double> _tariffEstimates = {};
   List<TripAssignment> _trips = [];
+  List<Map<String, dynamic>> _invoices = [];
   bool _loading = true;
   String? _errorMessage;
   String _selectedCropFilter = 'ALL';
@@ -37,10 +47,15 @@ class _FarmerDashboardState extends State<FarmerDashboard>
       TextEditingController(text: 'Bengaluru Fresh Produce Hub');
   final _weightController = TextEditingController(text: '1000');
   String _selectedVehicleType = '10-Ton Refrigerated Truck';
+  bool _vehicleTypeChosenManually = false;
   DateTime _targetDeliveryDate = DateTime.now().add(const Duration(days: 1));
   double _estimatedFare = 0;
   bool _isEstimatingFare = false;
-  bool _isSubmittingBooking = false;
+  bool _fareEstimateAvailable = false;
+  String? _fareEstimateError;
+  Timer? _fareEstimateDebounce;
+  int _fareEstimateRequestId = 0;
+  bool _isSubmittingRequest = false;
 
   final List<String> _vehicleOptions = const [
     '3-Ton Pickup Truck',
@@ -58,6 +73,8 @@ class _FarmerDashboardState extends State<FarmerDashboard>
 
   @override
   void dispose() {
+    _fareEstimateDebounce?.cancel();
+    _fareEstimateRequestId++;
     _tabController.dispose();
     _pickupController.dispose();
     _destController.dispose();
@@ -78,21 +95,117 @@ class _FarmerDashboardState extends State<FarmerDashboard>
     });
 
     try {
-      final crops = await ApiService.getCrops(token);
-      final bookings = await ApiService.getBookings(token);
+      final cropsFuture = ApiService.getCrops(token);
+      final catalogueFuture = ApiService.getActiveCropCatalogue(token);
+      final crops = await cropsFuture;
+      final catalogue = await catalogueFuture;
+      final bookingResults = await Future.wait([
+        ApiService.getBookings(token),
+        ApiService.getFarmerTransportRequests(token),
+      ]);
+      final booked = bookingResults[0];
+      final requests = bookingResults[1];
+      final bookedRequestIds =
+          booked.map((b) => b.requestId).whereType<String>().toSet();
+      final bookings = [
+        ...booked,
+        ...requests.where((request) => !bookedRequestIds.contains(request.id)),
+      ];
+      final quotationResults = await Future.wait(requests.map((request) async =>
+          MapEntry(request.id,
+              await ApiService.getRequestQuotations(token, request.id))));
+      final providerRejectionRows =
+          await ApiService.records(token, '/transport-requests/rejections');
+      final rejectionsByRequest = <String, List<Map<String, dynamic>>>{};
+      for (final rejection in providerRejectionRows) {
+        final requestId = rejection['requestId']?.toString();
+        if (requestId != null && requestId.isNotEmpty) {
+          rejectionsByRequest.putIfAbsent(requestId, () => []).add(rejection);
+        }
+      }
+      final quotationsByRequest =
+          Map<String, List<Map<String, dynamic>>>.fromEntries(
+        quotationResults,
+      );
+      final bookedRequestIdsWithPrices = booked
+          .where((booking) =>
+              booking.agreedCost != null || booking.estimatedCost > 0)
+          .map((booking) => booking.requestId)
+          .whereType<String>()
+          .toSet();
+      final estimates = <String, double>{};
+      await Future.wait(requests.where((request) {
+        final status = request.status.toUpperCase();
+        return (status == 'OPEN' || status == 'MATCHED') &&
+            !bookedRequestIdsWithPrices.contains(request.id) &&
+            (quotationsByRequest[request.id]?.isEmpty ?? true);
+      }).map((request) async {
+        try {
+          const vehicleTypes = {
+            'TRUCK',
+            'MINI_TRUCK',
+            'PICKUP_VAN',
+            'TEMPO',
+            'CONTAINER_TRUCK',
+            'REFRIGERATED_TRUCK',
+          };
+          final preferredVehicleType =
+              vehicleTypes.contains(request.vehicleTypeRequired.toUpperCase())
+                  ? request.vehicleTypeRequired.toUpperCase()
+                  : 'TRUCK';
+          final fare = await ApiService.estimateTransportCost(token, {
+            'quantityTonnes': request.totalWeightKg / 1000,
+            'preferredVehicleType': preferredVehicleType,
+            'pickupLocation': {
+              'address': request.origin,
+              if (request.pickupCoordinates != null)
+                'coordinates': request.pickupCoordinates,
+            },
+            'destination': {
+              'address': request.destination,
+              if (request.destinationCoordinates != null)
+                'coordinates': request.destinationCoordinates,
+            },
+          });
+          if (fare > 0) estimates[request.id] = fare;
+        } catch (_) {
+          // A missing estimate is shown as unavailable; it must not appear as ₹0.
+        }
+      }));
       final trips = await ApiService.getTrips(token)
           .catchError((_) => <TripAssignment>[]);
+      final invoices = await ApiService.records(token, '/invoices')
+          .catchError((_) => <Map<String, dynamic>>[]);
 
       if (mounted) {
         setState(() {
           _crops = crops;
+          _cropCatalogue = catalogue;
           _bookings = bookings;
+          _tariffEstimates
+            ..clear()
+            ..addAll(estimates);
+          _quotations
+            ..clear()
+            ..addEntries(quotationResults);
+          _providerRejections
+            ..clear()
+            ..addAll(rejectionsByRequest);
           _trips = trips;
+          _invoices = invoices;
           _loading = false;
 
           // Auto-select first available crop for freight tab if none selected
-          final availCrops =
-              crops.where((c) => c.status == 'AVAILABLE').toList();
+          final activeCropIds = catalogue
+              .map((crop) => crop['id'] as String?)
+              .whereType<String>()
+              .toSet();
+          final availCrops = crops
+              .where((c) =>
+                  c.status == 'AVAILABLE' &&
+                  c.cropId != null &&
+                  activeCropIds.contains(c.cropId))
+              .toList();
           if (availCrops.isNotEmpty) {
             if (_selectedFreightCrop == null) {
               _selectCropForFreight(availCrops.first);
@@ -128,33 +241,156 @@ class _FarmerDashboardState extends State<FarmerDashboard>
     setState(() {
       _selectedFreightCrop = crop;
       _pickupController.text = crop.location;
-      _weightController.text = crop.quantityKg.toStringAsFixed(0);
+      _weightController.text = crop.availableQuantityKg.toStringAsFixed(0);
+      _vehicleTypeChosenManually = false;
+      _selectedVehicleType =
+          _recommendedVehicleType(crop, crop.availableQuantityKg);
     });
     _recalculateFareEstimate();
   }
 
-  Future<void> _recalculateFareEstimate() async {
-    final weight = double.tryParse(_weightController.text.trim()) ?? 1000.0;
-    if (weight <= 0) return;
+  String _recommendedVehicleType(CropListing crop, double quantityKg) {
+    final needsRefrigeration = _requiresRefrigeration(crop);
+    if (needsRefrigeration && quantityKg <= 10000) {
+      return '10-Ton Refrigerated Truck';
+    }
+    if (quantityKg <= 3000) return '3-Ton Pickup Truck';
+    if (quantityKg <= 15000) return '15-Ton Flatbed Truck';
+    return '28-Ton Heavy Hauler';
+  }
 
-    setState(() => _isEstimatingFare = true);
-    try {
-      final fare = await ApiService.calculatePricingEstimate(
-        token: Provider.of<AuthService>(context, listen: false).token!,
-        weightKg: weight,
-        vehicleType: _selectedVehicleType,
-        origin: _pickupController.text.trim(),
-        destination: _destController.text.trim(),
+  bool _requiresRefrigeration(CropListing? crop) =>
+      crop != null &&
+      _cropCatalogue.any((item) =>
+          item['id'] == crop.cropId && item['requiresRefrigeration'] == true);
+
+  String _effectiveVehicleType() => _requiresRefrigeration(_selectedFreightCrop)
+      ? '10-Ton Refrigerated Truck'
+      : _selectedVehicleType;
+
+  void _updateVehicleRecommendation(double? quantityKg) {
+    final crop = _selectedFreightCrop;
+    if (_vehicleTypeChosenManually || crop == null || quantityKg == null)
+      return;
+    final recommendation = _recommendedVehicleType(crop, quantityKg);
+    if (_selectedVehicleType != recommendation) {
+      setState(() => _selectedVehicleType = recommendation);
+      _recalculateFareEstimate();
+    }
+  }
+
+  void _recalculateFareEstimate() {
+    _fareEstimateDebounce?.cancel();
+    final requestId = ++_fareEstimateRequestId;
+    final weight = double.tryParse(_weightController.text.trim());
+    final origin = _pickupController.text.trim();
+    final destination = _destController.text.trim();
+    final vehicleType = _effectiveVehicleType();
+    final token = Provider.of<AuthService>(context, listen: false).token;
+
+    if (weight == null ||
+        !weight.isFinite ||
+        weight <= 0 ||
+        origin.isEmpty ||
+        destination.isEmpty) {
+      setState(() {
+        _isEstimatingFare = false;
+        _fareEstimateAvailable = false;
+        _fareEstimateError = weight == null || !weight.isFinite || weight <= 0
+            ? 'Enter a valid cargo weight to estimate the tariff.'
+            : 'Enter both pickup and destination locations to estimate the tariff.';
+      });
+      return;
+    }
+
+    if (token == null) {
+      setState(() {
+        _isEstimatingFare = false;
+        _fareEstimateAvailable = false;
+        _fareEstimateError = 'Sign in again to calculate a transport tariff.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isEstimatingFare = true;
+      _fareEstimateError = null;
+    });
+
+    _fareEstimateDebounce = Timer(const Duration(milliseconds: 500), () {
+      _fetchFareEstimate(
+        requestId: requestId,
+        token: token,
+        weight: weight,
+        vehicleType: vehicleType,
+        origin: origin,
+        destination: destination,
       );
-      if (mounted) {
+    });
+  }
+
+  Future<void> _fetchFareEstimate({
+    required int requestId,
+    required String token,
+    required double weight,
+    required String vehicleType,
+    required String origin,
+    required String destination,
+  }) async {
+    try {
+      final locations = await Future.wait([
+        ApiService.resolveLocation(token, origin),
+        ApiService.resolveLocation(token, destination),
+      ]);
+      final fare = await ApiService.calculatePricingEstimate(
+        token: token,
+        weightKg: weight,
+        vehicleType: vehicleType,
+        origin: origin,
+        destination: destination,
+        originLng: locations[0][0],
+        originLat: locations[0][1],
+        destinationLng: locations[1][0],
+        destinationLat: locations[1][1],
+      );
+      if (mounted && requestId == _fareEstimateRequestId) {
         setState(() {
           _estimatedFare = fare;
+          _fareEstimateAvailable = true;
           _isEstimatingFare = false;
+          _fareEstimateError = null;
         });
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _isEstimatingFare = false);
+      if (mounted && requestId == _fareEstimateRequestId) {
+        final message = e.toString().replaceFirst('Exception: ', '');
+        final isRateLimited =
+            RegExp(r'429|too many requests', caseSensitive: false)
+                .hasMatch(message);
+        final lowerMessage = message.toLowerCase();
+        final isNoRoute = lowerMessage.contains('no driving route');
+        final isNetworkFailure = lowerMessage.contains('fetch failed') ||
+            lowerMessage.contains('socketexception') ||
+            lowerMessage.contains('connection refused');
+        final isRouteAccessFailure =
+            RegExp(r'\b(401|403)\b').hasMatch(lowerMessage);
+        setState(() {
+          _isEstimatingFare = false;
+          _fareEstimateAvailable = false;
+          _fareEstimateError = message
+                  .toLowerCase()
+                  .contains('could not resolve')
+              ? message
+              : isRateLimited
+                  ? 'The route service is busy. Wait a moment, then try again.'
+                  : isNoRoute
+                      ? 'No driving route was found. Check the pickup and destination.'
+                      : isNetworkFailure
+                          ? 'The route service could not be reached. Check the connection and try again.'
+                          : isRouteAccessFailure
+                              ? 'The route service rejected the request. Check its API access and quota.'
+                              : 'Could not estimate the tariff: $message';
+        });
       }
     }
   }
@@ -164,22 +400,34 @@ class _FarmerDashboardState extends State<FarmerDashboard>
       final token = Provider.of<AuthService>(context, listen: false).token;
       if (token == null) return;
 
-      setState(() => _isSubmittingBooking = true);
+      setState(() => _isSubmittingRequest = true);
       try {
+        final pickupAddress = _pickupController.text.trim();
+        final destinationAddress = _destController.text.trim();
+        final coordinates = await Future.wait([
+          ApiService.resolveLocation(token, pickupAddress),
+          ApiService.resolveLocation(token, destinationAddress),
+        ]);
         final weight = double.parse(_weightController.text.trim());
-        await ApiService.createBooking(token, {
+        final submission = await ApiService.submitTransportRequest(token, {
           'cropListingId': _selectedFreightCrop?.id,
           'cropId': _selectedFreightCrop?.cropId,
-          'pickupLocation': _pickupController.text.trim(),
-          'destinationLocation': _destController.text.trim(),
+          'pickupLocation': pickupAddress,
+          'destinationLocation': destinationAddress,
+          'pickupCoordinates': coordinates[0],
+          'destinationCoordinates': coordinates[1],
           'estimatedWeight': weight,
-          'requiredVehicleType': _selectedVehicleType,
-          'estimatedPrice': _estimatedFare,
+          'requiredVehicleType': _effectiveVehicleType(),
           'targetDeliveryDate': _targetDeliveryDate.toIso8601String(),
         });
 
         if (mounted) {
-          setState(() => _isSubmittingBooking = false);
+          setState(() {
+            _isSubmittingRequest = false;
+            _estimatedFare = (submission['fare'] as num).toDouble();
+            _fareEstimateAvailable = true;
+            _fareEstimateError = null;
+          });
           _loadData();
           _tabController.animateTo(2); // Jump to Bookings tab
           ScaffoldMessenger.of(context).showSnackBar(
@@ -189,7 +437,9 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   Icon(Icons.check_circle_outline_rounded,
                       color: Colors.white, size: 20),
                   SizedBox(width: 10),
-                  Text('Freight request submitted! Transporters notified.'),
+                  Expanded(
+                      child: Text(
+                          'Request sent to transport agents for a quotation.')),
                 ],
               ),
               backgroundColor: AppColors.successGreen,
@@ -202,7 +452,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
         }
       } catch (e) {
         if (mounted) {
-          setState(() => _isSubmittingBooking = false);
+          setState(() => _isSubmittingRequest = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
@@ -229,10 +479,12 @@ class _FarmerDashboardState extends State<FarmerDashboard>
 
   void _showCropDialog({CropListing? existingCrop}) {
     final formKey = GlobalKey<FormState>();
-    final typeCtrl = TextEditingController(text: existingCrop?.cropType ?? '');
+    String? selectedCropId = existingCrop?.cropId;
+    final initialUnit = existingCrop?.unit ?? 'kg';
     final qtyCtrl = TextEditingController(
         text: existingCrop != null
-            ? existingCrop.quantityKg.toStringAsFixed(0)
+            ? _formatQuantity(CropListing.quantityFromKg(
+                existingCrop.quantityKg, initialUnit))
             : '');
     final priceCtrl = TextEditingController(
         text: existingCrop != null
@@ -243,7 +495,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
     final notesCtrl =
         TextEditingController(text: existingCrop?.description ?? '');
 
-    String selectedUnit = existingCrop?.unit ?? 'kg';
+    String selectedUnit = initialUnit;
     String selectedStatus = existingCrop?.status ?? 'AVAILABLE';
     DateTime selectedHarvestDate =
         existingCrop != null && existingCrop.harvestDate.isNotEmpty
@@ -284,16 +536,27 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      TextFormField(
-                        controller: typeCtrl,
+                      DropdownButtonFormField<String>(
+                        initialValue: _cropCatalogue
+                                .any((crop) => crop['id'] == selectedCropId)
+                            ? selectedCropId
+                            : null,
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                          labelText: 'Crop Produce Variety *',
-                          hintText: 'e.g. Maize (Grade A) or Sharbati Wheat',
+                          labelText: 'Crop from active catalogue *',
                           prefixIcon: Icon(Icons.grass_rounded,
                               color: AppColors.primaryGreen),
                         ),
-                        validator: (v) => v == null || v.trim().isEmpty
-                            ? 'Please enter crop produce name'
+                        items: _cropCatalogue
+                            .map((crop) => DropdownMenuItem<String>(
+                                  value: crop['id'] as String,
+                                  child: Text(crop['name'] as String,
+                                      overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: (value) => selectedCropId = value,
+                        validator: (value) => value == null
+                            ? 'Select a crop from the active catalogue'
                             : null,
                       ),
                       const SizedBox(height: 14),
@@ -401,16 +664,12 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                                 child: Text('Available for Sale',
                                     overflow: TextOverflow.ellipsis)),
                             DropdownMenuItem(
-                                value: 'RESERVED',
-                                child: Text('Reserved / In Transit',
-                                    overflow: TextOverflow.ellipsis)),
-                            DropdownMenuItem(
                                 value: 'SOLD',
                                 child: Text('Sold & Delivered',
                                     overflow: TextOverflow.ellipsis)),
                             DropdownMenuItem(
-                                value: 'CANCELLED',
-                                child: Text('Cancelled',
+                                value: 'INACTIVE',
+                                child: Text('Inactive',
                                     overflow: TextOverflow.ellipsis)),
                           ],
                           onChanged: (val) {
@@ -474,11 +733,16 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                         Provider.of<AuthService>(context, listen: false).token;
                     if (token == null) return;
 
+                    final enteredQuantity = double.parse(qtyCtrl.text.trim());
+                    final quantityKg =
+                        CropListing.quantityToKg(enteredQuantity, selectedUnit);
+                    final selectedCatalogCrop = _cropCatalogue
+                        .firstWhere((crop) => crop['id'] == selectedCropId);
                     final cropData = {
-                      'cropType': typeCtrl.text.trim(),
-                      'name': typeCtrl.text.trim(),
-                      'quantityKg': double.parse(qtyCtrl.text.trim()),
-                      'quantity': double.parse(qtyCtrl.text.trim()),
+                      'cropId': selectedCropId,
+                      'cropType': selectedCatalogCrop['name'],
+                      'quantityKg': quantityKg,
+                      'quantity': quantityKg,
                       'unit': selectedUnit,
                       'askingPricePerKg': double.parse(priceCtrl.text.trim()),
                       'expectedPrice': double.parse(priceCtrl.text.trim()),
@@ -497,9 +761,9 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                             token, existingCrop.id, cropData);
                       }
 
+                      await _loadData();
                       if (mounted) {
                         Navigator.pop(ctx);
-                        _loadData();
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Row(
@@ -585,8 +849,8 @@ class _FarmerDashboardState extends State<FarmerDashboard>
 
       try {
         await ApiService.deleteCrop(token, crop.id);
+        await _loadData();
         if (mounted) {
-          _loadData();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Row(
@@ -638,8 +902,33 @@ class _FarmerDashboardState extends State<FarmerDashboard>
   /// Crops eligible for new freight bookings: AVAILABLE status only.
   /// Identified by unique crop ID, so legitimately distinct records with
   /// the same name are preserved while sold/reserved/deleted ones are excluded.
-  List<CropListing> get _availableCrops =>
-      _crops.where((c) => c.status.toUpperCase() == 'AVAILABLE').toList();
+  List<CropListing> get _availableCrops {
+    final activeCropIds = _cropCatalogue
+        .map((crop) => crop['id'] as String?)
+        .whereType<String>()
+        .toSet();
+    return _crops
+        .where((crop) =>
+            crop.status.toUpperCase() == 'AVAILABLE' &&
+            crop.cropId != null &&
+            activeCropIds.contains(crop.cropId))
+        .toList();
+  }
+
+  Map<String, num> get _harvestWeights {
+    final kg = <String, num>{};
+    for (final crop in _availableCrops) {
+      kg.update(crop.cropType, (v) => v + crop.quantityKg,
+          ifAbsent: () => crop.quantityKg);
+    }
+    final sorted = kg.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return {
+      for (final e in sorted.take(3)) e.key: e.value,
+      if (sorted.length > 3)
+        'Other': sorted.skip(3).fold<num>(0, (sum, e) => sum + e.value)
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -649,9 +938,11 @@ class _FarmerDashboardState extends State<FarmerDashboard>
     return Scaffold(
       backgroundColor: AppColors.backgroundLight,
       appBar: AppBar(
-        title: const Text('Farmer Produce Dashboard'),
-        backgroundColor: AppColors.primaryGreen,
+        title: const DashboardTitle('Farmer Produce Dashboard'),
+        backgroundColor: AppColors.surfaceWhite,
+        actionsIconTheme: const IconThemeData(color: AppColors.primaryGreen),
         actions: [
+          ShipmentRecords(auth.token ?? '', 'FARMER', () => _loadData()),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Refresh Produce & Bookings',
@@ -664,19 +955,16 @@ class _FarmerDashboardState extends State<FarmerDashboard>
           ),
         ],
         bottom: TabBar(
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
           controller: _tabController,
-          indicatorColor: Colors.white,
-          indicatorWeight: 3,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
           labelStyle:
               const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
           tabs: const [
-            Tab(icon: Icon(Icons.eco_rounded), text: 'My Produce'),
-            Tab(
-                icon: Icon(Icons.local_shipping_rounded),
-                text: 'Request Freight'),
-            Tab(icon: Icon(Icons.history_edu_rounded), text: 'Bookings'),
+            Tab(text: 'My Produce'),
+            Tab(text: 'Request Freight'),
+            Tab(text: 'Bookings'),
           ],
         ),
       ),
@@ -713,96 +1001,14 @@ class _FarmerDashboardState extends State<FarmerDashboard>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Welcome & Farmer Profile Header Card
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [AppColors.primaryGreen, AppColors.secondaryGreen],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-                  boxShadow: AppShadows.cardShadow,
-                ),
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 16,
-                  runSpacing: 14,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(Icons.agriculture_rounded,
-                              color: Colors.white, size: 30),
-                        ),
-                        const SizedBox(width: 14),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              runSpacing: 4,
-                              children: [
-                                Text(
-                                  user?.fullName != null &&
-                                          user!.fullName.isNotEmpty
-                                      ? user.fullName
-                                      : 'Ramesh Patil',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 17,
-                                    letterSpacing: -0.3,
-                                  ),
-                                ),
-                                const StatusBadge(
-                                  status: 'FARMER',
-                                  customLabel: 'Verified Producer',
-                                  customColor: Colors.white,
-                                  size: StatusBadgeSize.small,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              user?.phone != null
-                                  ? 'Registered Farm • ${user.phone}'
-                                  : 'Registered Farm • +919000000002',
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    ElevatedButton.icon(
+              WorkspaceHeader(
+                  role: 'Verified Producer',
+                  name: user?.fullName ?? 'Farmer',
+                  detail: user?.phone ?? '',
+                  action: FilledButton.icon(
                       onPressed: () => _showCropDialog(),
                       icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('List Produce'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: AppColors.primaryGreen,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
-                        shape: RoundedRectangleBorder(
-                          borderRadius:
-                              BorderRadius.circular(AppDimensions.radiusMd),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                      label: const Text('List Produce'))),
               const SizedBox(height: 20),
 
               // KPI Metric Cards Row
@@ -815,17 +1021,22 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                 children: [
                   AppStatCard(
                     title: 'Active Produce Listings',
-                    value: '${_crops.length} Items',
+                    value: '${_availableCrops.length} Items',
                     icon: Icons.eco_rounded,
                     color: AppColors.primaryGreen,
-                    subtitle: 'Published on regional marketplace',
+                    subtitle:
+                        '${_availableCrops.fold<double>(0, (sum, c) => sum + c.availableQuantityKg).toStringAsFixed(0)} kg available',
                   ),
                   AppStatCard(
                     title: 'Active Freight Dispatches',
-                    value: '$_activeBookingsCount Bookings',
+                    value: _activeBookingsCount == 1
+                        ? '1 Booking'
+                        : '$_activeBookingsCount Bookings',
                     icon: Icons.local_shipping_rounded,
                     color: AppColors.infoBlue,
-                    subtitle: '${_bookings.length} total transport requests',
+                    subtitle: _bookings.length == 1
+                        ? '1 transport request'
+                        : '${_bookings.length} total transport requests',
                   ),
                   AppStatCard(
                     title: 'Est. Produce Portfolio',
@@ -836,6 +1047,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   ),
                 ],
               ),
+              LoadChart(title: 'Harvest by weight · kg', data: _harvestWeights),
               const SizedBox(height: 24),
 
               // Catalog Filter & Action Bar
@@ -866,6 +1078,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                         icon: const Icon(Icons.filter_list_rounded,
                             size: 18, color: AppColors.primaryGreen),
                         style: const TextStyle(
+                            fontFamily: 'Roboto',
                             color: AppColors.textDark,
                             fontSize: 13,
                             fontWeight: FontWeight.w600),
@@ -875,7 +1088,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                           DropdownMenuItem(
                               value: 'AVAILABLE', child: Text('Available')),
                           DropdownMenuItem(
-                              value: 'RESERVED', child: Text('Reserved')),
+                              value: 'BOOKED', child: Text('Reserved')),
                           DropdownMenuItem(
                               value: 'SOLD', child: Text('Sold & Delivered')),
                         ],
@@ -924,12 +1137,14 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   onAction: () => _showCropDialog(),
                 )
               else
-                ListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: filteredCrops.length,
-                  itemBuilder: (ctx, idx) => _buildCropCard(filteredCrops[idx]),
-                ),
+                ResponsiveGrid(
+                    mobileColumns: 1,
+                    tabletColumns: 1,
+                    desktopColumns: 2,
+                    runSpacing: 4,
+                    children: [
+                      for (final crop in filteredCrops) _buildCropCard(crop)
+                    ]),
             ],
           ),
         ),
@@ -968,8 +1183,15 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                           borderRadius:
                               BorderRadius.circular(AppDimensions.radiusMd),
                         ),
-                        child: const Icon(Icons.eco_rounded,
-                            color: AppColors.primaryGreen, size: 24),
+                        child: Icon(
+                            crop.cropType.toLowerCase().contains('rice') ||
+                                    crop.cropType
+                                        .toLowerCase()
+                                        .contains('wheat')
+                                ? Icons.grass_rounded
+                                : Icons.eco_rounded,
+                            color: AppColors.forest,
+                            size: 24),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -1024,7 +1246,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                               fontSize: 11, color: AppColors.textSubtle)),
                       const SizedBox(height: 2),
                       Text(
-                        '${crop.quantityKg.toStringAsFixed(0)} ${crop.unit}',
+                        'Total ${_formatQuantity(crop.quantityInUnit)} ${crop.unit}\nAvailable ${_formatQuantity(CropListing.quantityFromKg(crop.availableQuantityKg, crop.unit))} ${crop.unit} · Reserved ${_formatQuantity(CropListing.quantityFromKg(crop.reservedQuantityKg, crop.unit))} ${crop.unit}',
                         style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -1042,7 +1264,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                               fontSize: 11, color: AppColors.textSubtle)),
                       const SizedBox(height: 2),
                       Text(
-                        '₹${_formatPrice(crop.askingPricePerKg)}/${crop.unit}',
+                        '₹${_formatPrice(crop.askingPricePerKg)}/kg',
                         style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -1104,14 +1326,16 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   style: const TextStyle(
                       fontSize: 11, color: AppColors.textSubtle),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     OutlinedButton.icon(
-                      onPressed: () {
-                        _selectCropForFreight(crop);
-                        _tabController.animateTo(1);
-                      },
+                      onPressed: crop.status != 'AVAILABLE'
+                          ? null
+                          : () {
+                              _selectCropForFreight(crop);
+                              _tabController.animateTo(1);
+                            },
                       icon: const Icon(Icons.local_shipping_outlined, size: 16),
                       label: const Text('Book Freight'),
                       style: OutlinedButton.styleFrom(
@@ -1124,13 +1348,17 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                       icon: const Icon(Icons.edit_outlined,
                           size: 20, color: AppColors.infoBlue),
                       tooltip: 'Edit Produce',
-                      onPressed: () => _showCropDialog(existingCrop: crop),
+                      onPressed: ['AVAILABLE', 'INACTIVE'].contains(crop.status)
+                          ? () => _showCropDialog(existingCrop: crop)
+                          : null,
                     ),
                     IconButton(
                       icon: const Icon(Icons.delete_outline_rounded,
                           size: 20, color: AppColors.errorRed),
                       tooltip: 'Delete Produce',
-                      onPressed: () => _confirmDeleteCrop(crop),
+                      onPressed: crop.status == 'AVAILABLE'
+                          ? () => _confirmDeleteCrop(crop)
+                          : null,
                     ),
                   ],
                 ),
@@ -1146,6 +1374,9 @@ class _FarmerDashboardState extends State<FarmerDashboard>
   // TAB 2: REQUEST TRANSPORT FREIGHT
   // -------------------------------------------------------------
   Widget _buildRequestFreightTab() {
+    final availableCrops = _availableCrops
+        .where((crop) => crop.cropId != null && crop.cropId!.isNotEmpty)
+        .toList();
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 20.0),
       child: MaxContentWidth(
@@ -1154,49 +1385,11 @@ class _FarmerDashboardState extends State<FarmerDashboard>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Overview Banner
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [AppColors.secondaryGreen, AppColors.primaryGreen],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-                boxShadow: AppShadows.cardShadow,
-              ),
-              child: const Row(
-                children: [
-                  CircleAvatar(
-                    backgroundColor: Colors.white24,
-                    radius: 24,
-                    child: Icon(Icons.local_shipping_rounded,
-                        color: Colors.white, size: 28),
-                  ),
-                  SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Produce Freight Dispatch',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Automated tariff calculation & direct assignment to verified drivers.',
-                          style: TextStyle(color: Colors.white70, fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            const WorkspaceHeader(
+                role: 'TRANSPORT REQUEST',
+                name: 'Produce Freight Dispatch',
+                detail:
+                    'Select a load, choose your route and review the freight estimate.'),
             const SizedBox(height: 20),
 
             // Dispatch Request Form Card
@@ -1223,10 +1416,10 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                     const SizedBox(height: 16),
 
                     // Crop Selection Dropdown — only AVAILABLE crops
-                    if (_availableCrops.isNotEmpty) ...[
+                    if (availableCrops.isNotEmpty) ...[
                       DropdownButtonFormField<String>(
-                        initialValue: _selectedFreightCrop?.id ??
-                            _availableCrops.first.id,
+                        initialValue:
+                            _selectedFreightCrop?.id ?? availableCrops.first.id,
                         isExpanded: true,
                         itemHeight: null,
                         decoration: const InputDecoration(
@@ -1235,11 +1428,11 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                               color: AppColors.primaryGreen),
                         ),
                         selectedItemBuilder: (BuildContext context) {
-                          return _availableCrops.map((c) {
+                          return availableCrops.map((c) {
                             return Align(
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                '${c.cropType} — ${c.quantityKg.toStringAsFixed(0)} ${c.unit} (${c.location})',
+                                '${c.cropType} — ${_formatQuantity(c.quantityInUnit)} ${c.unit} (${c.location})',
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontSize: 14,
@@ -1250,7 +1443,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                             );
                           }).toList();
                         },
-                        items: _availableCrops.map((c) {
+                        items: availableCrops.map((c) {
                           return DropdownMenuItem<String>(
                             value: c.id,
                             child: Padding(
@@ -1294,7 +1487,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
-                                    '${c.quantityKg.toStringAsFixed(0)} ${c.unit} • ${c.location} • ₹${_formatPrice(c.askingPricePerKg)}/${c.unit}',
+                                    '${_formatQuantity(c.quantityInUnit)} ${c.unit} • ${c.location} • ₹${_formatPrice(c.askingPricePerKg)}/${c.unit}',
                                     style: const TextStyle(
                                       fontSize: 12,
                                       color: AppColors.textMuted,
@@ -1308,7 +1501,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                         }).toList(),
                         onChanged: (cropId) {
                           if (cropId != null) {
-                            final selected = _availableCrops.firstWhere(
+                            final selected = availableCrops.firstWhere(
                               (c) => c.id == cropId,
                             );
                             _selectCropForFreight(selected);
@@ -1380,57 +1573,86 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                     const SizedBox(height: 16),
 
                     // Cargo Weight & Vehicle Required Row
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 1,
-                          child: TextFormField(
-                            controller: _weightController,
-                            keyboardType: const TextInputType.numberWithOptions(
-                                decimal: true),
-                            decoration: const InputDecoration(
-                              labelText: 'Cargo Weight (kg) *',
-                              prefixIcon: Icon(Icons.scale_rounded,
-                                  color: AppColors.primaryGreen),
-                            ),
-                            validator: (v) {
-                              if (v == null || v.trim().isEmpty)
-                                return 'Enter weight';
-                              final val = double.tryParse(v);
-                              if (val == null || val <= 0) return 'Must be > 0';
-                              return null;
-                            },
-                            onChanged: (_) => _recalculateFareEstimate(),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final vehicleOptions =
+                            _requiresRefrigeration(_selectedFreightCrop)
+                                ? _vehicleOptions
+                                    .where((type) => type
+                                        .toLowerCase()
+                                        .contains('refrigerated'))
+                                    .toList()
+                                : _vehicleOptions;
+                        final weightField = TextFormField(
+                          controller: _weightController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'Cargo Weight (kg) *',
+                            prefixIcon: Icon(Icons.scale_rounded,
+                                color: AppColors.primaryGreen),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 1,
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _selectedVehicleType,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Vehicle Type',
-                              prefixIcon: Icon(Icons.local_shipping_outlined,
-                                  color: AppColors.primaryGreen),
-                            ),
-                            items: _vehicleOptions
-                                .map((v) => DropdownMenuItem(
-                                      value: v,
-                                      child: Text(v,
-                                          overflow: TextOverflow.ellipsis),
-                                    ))
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) {
-                                setState(() => _selectedVehicleType = val);
-                                _recalculateFareEstimate();
-                              }
-                            },
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty)
+                              return 'Enter weight';
+                            final val = double.tryParse(v);
+                            if (val == null || !val.isFinite || val < 100)
+                              return 'Minimum 100 kg';
+                            if (val >
+                                (_selectedFreightCrop?.availableQuantityKg ??
+                                    0)) return 'Exceeds available weight';
+                            return null;
+                          },
+                          onChanged: (value) {
+                            _updateVehicleRecommendation(
+                                double.tryParse(value));
+                            _recalculateFareEstimate();
+                          },
+                        );
+                        final vehicleField = DropdownButtonFormField<String>(
+                          initialValue: _effectiveVehicleType(),
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Vehicle Type',
+                            prefixIcon: Icon(Icons.local_shipping_outlined,
+                                color: AppColors.primaryGreen),
                           ),
-                        ),
-                      ],
+                          items: vehicleOptions
+                              .map((v) => DropdownMenuItem(
+                                    value: v,
+                                    child: Text(v,
+                                        overflow: TextOverflow.ellipsis),
+                                  ))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() {
+                                _selectedVehicleType = val;
+                                _vehicleTypeChosenManually = true;
+                              });
+                              _recalculateFareEstimate();
+                            }
+                          },
+                        );
+                        if (constraints.maxWidth < 520) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              weightField,
+                              const SizedBox(height: 16),
+                              vehicleField,
+                            ],
+                          );
+                        }
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: weightField),
+                            const SizedBox(width: 12),
+                            Expanded(child: vehicleField),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 16),
 
@@ -1463,70 +1685,89 @@ class _FarmerDashboardState extends State<FarmerDashboard>
 
                     // Live Automated Fare Calculation Box
                     Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.lightGreen,
-                        borderRadius:
-                            BorderRadius.circular(AppDimensions.radiusMd),
-                        border: Border.all(
-                            color:
-                                AppColors.primaryGreen.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Expanded(
-                            child: Column(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: AppColors.lightGreen,
+                          borderRadius:
+                              BorderRadius.circular(AppDimensions.radiusMd),
+                          border: Border.all(
+                              color: AppColors.primaryGreen
+                                  .withValues(alpha: 0.3)),
+                        ),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final tariffDescription = Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                const Text('Estimated Transport Tariff',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                        color: AppColors.textDark)),
+                                const SizedBox(height: 2),
                                 Text(
-                                  'Estimated Transport Tariff',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                      color: AppColors.textDark),
-                                ),
-                                SizedBox(height: 2),
-                                Text(
-                                  'Based on distance, weight & vehicle tariff rules',
-                                  style: TextStyle(
-                                      fontSize: 11, color: AppColors.textMuted),
-                                ),
+                                    _fareEstimateError ??
+                                        'Based on distance, weight & vehicle tariff rules',
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        color: _fareEstimateError == null
+                                            ? AppColors.textMuted
+                                            : AppColors.errorRed)),
                               ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _isEstimatingFare
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: AppColors.primaryGreen),
-                                )
-                              : Text(
-                                  '₹${_estimatedFare.toStringAsFixed(0)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 22,
-                                    color: AppColors.primaryGreen,
-                                    letterSpacing: -0.5,
-                                  ),
-                                ),
-                        ],
-                      ),
-                    ),
+                            );
+                            final fare = _isEstimatingFare
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppColors.primaryGreen))
+                                : Text(
+                                    _fareEstimateAvailable
+                                        ? '${String.fromCharCode(0x20B9)}${_estimatedFare.toStringAsFixed(2)}'
+                                        : _fareEstimateError != null
+                                            ? 'Unavailable'
+                                            : 'Quote pending',
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 22,
+                                        color: AppColors.primaryGreen,
+                                        letterSpacing: -0.5),
+                                  );
+                            if (constraints.maxWidth < 360) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  tariffDescription,
+                                  const SizedBox(height: 8),
+                                  Align(
+                                      alignment: Alignment.centerRight,
+                                      child: fare)
+                                ],
+                              );
+                            }
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(child: tariffDescription),
+                                const SizedBox(width: 12),
+                                fare
+                              ],
+                            );
+                          },
+                        )),
                     const SizedBox(height: 24),
 
                     // Submit Button
                     ElevatedButton(
                       onPressed:
-                          _isSubmittingBooking ? null : _handleFreightSubmit,
+                          _isSubmittingRequest ? null : _handleFreightSubmit,
                       style: ElevatedButton.styleFrom(
                         minimumSize: const Size.fromHeight(50),
                         backgroundColor: AppColors.primaryGreen,
                       ),
-                      child: _isSubmittingBooking
+                      child: _isSubmittingRequest
                           ? const Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
@@ -1537,7 +1778,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                                       color: Colors.white, strokeWidth: 2.2),
                                 ),
                                 SizedBox(width: 12),
-                                Text('Dispatching Request...'),
+                                Text('Submitting Request...'),
                               ],
                             )
                           : const Text('Submit Freight Request'),
@@ -1556,6 +1797,30 @@ class _FarmerDashboardState extends State<FarmerDashboard>
   // TAB 3: BOOKING HISTORY & REAL-TIME TRACKING
   // -------------------------------------------------------------
   Widget _buildBookingsTab() {
+    final groups = <String, List<TransportBooking>>{
+      'Pending Requests': [],
+      'Confirmed Bookings': [],
+      'Active Shipments': [],
+      'Delivered': [],
+      'Cancelled': [],
+    };
+    for (final booking in _bookings) {
+      final status = booking.status.toUpperCase();
+      final trip =
+          _trips.where((item) => item.bookingId == booking.id).firstOrNull;
+      if (status == 'CANCELLED' || status == 'REJECTED') {
+        groups['Cancelled']!.add(booking);
+      } else if (status == 'DELIVERED' || trip?.status == 'COMPLETED') {
+        groups['Delivered']!.add(booking);
+      } else if (trip != null ||
+          ['IN_TRANSIT', 'ASSIGNED', 'IN_PROGRESS'].contains(status)) {
+        groups['Active Shipments']!.add(booking);
+      } else if (['CONFIRMED', 'ACCEPTED', 'BOOKED'].contains(status)) {
+        groups['Confirmed Bookings']!.add(booking);
+      } else {
+        groups['Pending Requests']!.add(booking);
+      }
+    }
     return RefreshIndicator(
       onRefresh: _loadData,
       child: SingleChildScrollView(
@@ -1603,12 +1868,17 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   onAction: () => _tabController.animateTo(1),
                 )
               else
-                ListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _bookings.length,
-                  itemBuilder: (ctx, idx) => _buildBookingCard(_bookings[idx]),
-                ),
+                for (final entry in groups.entries)
+                  if (entry.value.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 16, bottom: 8),
+                      child: Text(entry.key,
+                          style: const TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.bold)),
+                    ),
+                    for (final booking in entry.value)
+                      _buildBookingCard(booking),
+                  ],
             ],
           ),
         ),
@@ -1617,17 +1887,46 @@ class _FarmerDashboardState extends State<FarmerDashboard>
   }
 
   Widget _buildBookingCard(TransportBooking booking) {
-    final isDelivered = booking.status.toUpperCase() == 'DELIVERED';
+    final requestId = booking.requestId ?? booking.id;
+    final bookingQuotes =
+        _quotations[requestId] ?? _quotations[booking.id] ?? [];
+    final acceptedQuote = bookingQuotes
+        .where((quote) =>
+            (quote['status'] ?? '').toString().toUpperCase() == 'ACCEPTED' &&
+            quote['proposedPrice'] is num)
+        .firstOrNull;
+    final pendingQuotes = bookingQuotes
+        .where((quote) =>
+            (quote['status'] ?? '').toString().toUpperCase() == 'PENDING' &&
+            quote['proposedPrice'] is num)
+        .toList();
+    final tariffAmount = booking.agreedCost ??
+        (acceptedQuote?['proposedPrice'] as num?)?.toDouble() ??
+        (pendingQuotes.isNotEmpty
+            ? (pendingQuotes.first['proposedPrice'] as num).toDouble()
+            : null) ??
+        (booking.estimatedCost > 0 ? booking.estimatedCost : null) ??
+        _tariffEstimates[requestId];
+    final tariffLabel = booking.agreedCost != null || acceptedQuote != null
+        ? 'Agreed price'
+        : pendingQuotes.isNotEmpty
+            ? 'Quotation'
+            : 'Estimated tariff';
+    final matchedTrip =
+        _trips.where((t) => t.bookingId == booking.id).firstOrNull;
+    final isDelivered = booking.status.toUpperCase() == 'DELIVERED' ||
+        matchedTrip?.status == 'COMPLETED';
     final isInTransit = booking.status.toUpperCase() == 'IN_TRANSIT';
+    final invoice = matchedTrip == null
+        ? null
+        : _invoices.where((item) {
+            final rawTrip = item['tripId'];
+            final tripId =
+                rawTrip is Map ? (rawTrip['id'] ?? rawTrip['_id']) : rawTrip;
+            return tripId?.toString() == matchedTrip.id;
+          }).firstOrNull;
 
     // Resolve the real trip assignment for this booking (if dispatched yet)
-    TripAssignment? matchedTrip;
-    for (final t in _trips) {
-      if (t.bookingId == booking.id) {
-        matchedTrip = t;
-        break;
-      }
-    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -1728,12 +2027,14 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Tariff',
+                      Text(tariffLabel,
                           style: TextStyle(
                               fontSize: 11, color: AppColors.textSubtle)),
                       const SizedBox(height: 2),
                       Text(
-                        '₹${booking.estimatedCost.toStringAsFixed(0)}',
+                        tariffAmount == null
+                            ? 'Unavailable'
+                            : '\u20b9${tariffAmount.toStringAsFixed(0)}',
                         style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -1744,7 +2045,8 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                 ),
               ],
             ),
-            if (booking.driverName != null) ...[
+            if (booking.driverName != null ||
+                matchedTrip?.driverName != null) ...[
               const SizedBox(height: 10),
               Container(
                 padding:
@@ -1761,7 +2063,7 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        'Driver: ${booking.driverName} (${booking.vehiclePlate ?? 'Assigned Vehicle'})',
+                        'Driver: ${matchedTrip?.driverName ?? booking.driverName} (${matchedTrip?.vehiclePlate ?? booking.vehiclePlate ?? 'Assigned Vehicle'})',
                         style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1769,6 +2071,141 @@ class _FarmerDashboardState extends State<FarmerDashboard>
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                  ],
+                ),
+              ),
+            ],
+            if (booking.providerName != null) ...[
+              const SizedBox(height: 8),
+              Text('Transport provider: ${booking.providerName}',
+                  style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textBody)),
+            ],
+            if (matchedTrip != null &&
+                (matchedTrip.deliveredQuantityKg != null ||
+                    matchedTrip.deliveryProofUrl != null)) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.successLight,
+                  borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Driver delivery proof',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    if (matchedTrip.deliveredQuantityKg != null)
+                      Text(
+                          'Delivered quantity: ${matchedTrip.deliveredQuantityKg!.toStringAsFixed(1)} kg'),
+                    if (matchedTrip.deliveryConfirmedAt != null)
+                      Text(
+                          'Completed: ${DateTime.tryParse(matchedTrip.deliveryConfirmedAt!)?.toLocal() ?? matchedTrip.deliveryConfirmedAt}'),
+                    if (matchedTrip.deliveryRemarks?.isNotEmpty ?? false)
+                      Text('Remarks: ${matchedTrip.deliveryRemarks}'),
+                    if (matchedTrip.deliveryProofUrl?.isNotEmpty ?? false)
+                      SelectableText('Proof: ${matchedTrip.deliveryProofUrl}'),
+                  ],
+                ),
+              ),
+            ],
+            if (isDelivered && invoice != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.successLight,
+                  borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Invoice',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    Text(
+                        'Invoice ${invoice['invoiceNumber'] ?? invoice['id'] ?? invoice['_id']}'),
+                    if (invoice['totalAmount'] is num)
+                      Text(
+                          'Total: ₹${(invoice['totalAmount'] as num).toStringAsFixed(2)}'),
+                    if (invoice['status'] != null)
+                      Text('Status: ${invoice['status']}'),
+                    if ((invoice['podUrl'] ?? invoice['proofOfDeliveryUrl'])
+                        is String)
+                      SelectableText(
+                          'Delivery proof: ${invoice['podUrl'] ?? invoice['proofOfDeliveryUrl']}'),
+                  ],
+                ),
+              ),
+            ],
+            if (bookingQuotes.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              for (final quote in bookingQuotes) ...[
+                if ((quote['status'] ?? '').toString().toUpperCase() ==
+                    'PENDING')
+                  Card(
+                    color: AppColors.lightGreen,
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${(quote['providerId'] is Map ? quote['providerId']['companyName'] : 'Transport provider')}: ₹${(quote['proposedPrice'] as num?)?.toStringAsFixed(0) ?? '—'}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Wrap(children: [
+                            TextButton(
+                              onPressed: () => _handleQuotationAction(
+                                  quote['id'] ?? quote['_id'], 'ACCEPTED'),
+                              child: const Text('Accept and book'),
+                            ),
+                            TextButton(
+                              onPressed: () => _handleQuotationAction(
+                                  quote['id'] ?? quote['_id'], 'REJECTED'),
+                              child: const Text('Reject'),
+                            ),
+                          ]),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ],
+            if (_providerRejections[requestId]?.isNotEmpty ?? false) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.warningLight,
+                  borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Provider responses',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    for (final rejection
+                        in _providerRejections[requestId]!) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '${rejection['providerName'] ?? 'Transport provider'} declined this request.',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        'Reason: ${(rejection['reason'] as String?)?.trim().isNotEmpty == true ? rejection['reason'] : 'No reason provided'}',
+                      ),
+                      if (rejection['createdAt'] != null)
+                        Text(
+                            'Response date: ${DateTime.tryParse('${rejection['createdAt']}')?.toLocal().toString().split(' ').first ?? rejection['createdAt']}'),
+                    ],
+                    const SizedBox(height: 4),
+                    Text('Request status remains ${booking.status}.'),
                   ],
                 ),
               ),
@@ -1781,42 +2218,107 @@ class _FarmerDashboardState extends State<FarmerDashboard>
               runSpacing: 8,
               children: [
                 Text(
-                  booking.targetDeliveryDate != null
-                      ? 'Target Delivery: ${DateTime.tryParse(booking.targetDeliveryDate!)?.toLocal().toString().split(' ')[0] ?? booking.targetDeliveryDate}'
-                      : 'Scheduled Transit',
+                  isDelivered
+                      ? 'Delivery Completed'
+                      : booking.targetDeliveryDate != null
+                          ? 'Target Delivery: ${DateTime.tryParse(booking.targetDeliveryDate!)?.toLocal().toString().split(' ')[0] ?? booking.targetDeliveryDate}'
+                          : 'Scheduled Transit',
                   style: const TextStyle(
                       fontSize: 11, color: AppColors.textSubtle),
                 ),
-                Tooltip(
-                  message: matchedTrip == null
-                      ? 'No active trip assigned yet'
-                      : 'Open live tracking',
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.gps_fixed_rounded, size: 16),
-                    label: const Text('Track Live'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryGreen,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 8),
+                if (!isDelivered &&
+                    matchedTrip != null &&
+                    [
+                      'ASSIGNED',
+                      'EN_ROUTE_PICKUP',
+                      'AT_PICKUP',
+                      'PICKED_UP',
+                      'IN_TRANSIT',
+                      'ARRIVED',
+                      'AT_DELIVERY'
+                    ].contains(matchedTrip.status))
+                  Tooltip(
+                    message: 'Open live tracking',
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.gps_fixed_rounded, size: 16),
+                      label: const Text('Track Live'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryGreen,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                      ),
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                LiveTrackingScreen(tripId: matchedTrip.id),
+                          ),
+                        );
+                      },
                     ),
-                    onPressed: matchedTrip == null
-                        ? null
-                        : () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    LiveTrackingScreen(tripId: matchedTrip!.id),
-                              ),
-                            );
-                          },
                   ),
-                ),
+                if (['DRAFT', 'OPEN', 'MATCHED']
+                        .contains(booking.status.toUpperCase()) ||
+                    (['PENDING', 'CONFIRMED', 'ACCEPTED']
+                            .contains(booking.status.toUpperCase()) &&
+                        matchedTrip == null))
+                  TextButton.icon(
+                    onPressed: () => _handleCancelRequest(booking),
+                    icon: const Icon(Icons.cancel_outlined),
+                    label: const Text('Cancel request'),
+                  ),
               ],
             ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _handleQuotationAction(
+      dynamic quotationId, String status) async {
+    final token = Provider.of<AuthService>(context, listen: false).token;
+    if (token == null || quotationId is! String) return;
+    try {
+      await ApiService.updateQuotationStatus(token, quotationId, status);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(status == 'ACCEPTED'
+              ? 'Quotation accepted. Booking confirmed.'
+              : 'Quotation rejected.'),
+        ));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Unable to update quotation: $error')));
+      }
+    }
+  }
+
+  Future<void> _handleCancelRequest(TransportBooking booking) async {
+    final token = Provider.of<AuthService>(context, listen: false).token;
+    if (token == null) return;
+    try {
+      if (booking.requestId == booking.id) {
+        await ApiService.cancelTransportRequest(
+            token, booking.id, 'Cancelled by farmer');
+      } else {
+        await ApiService.updateBookingStatus(token, booking.id, 'CANCELLED',
+            reason: 'Cancelled by farmer');
+      }
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Transport request cancelled.')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Unable to cancel request: $error')));
+      }
+    }
   }
 }

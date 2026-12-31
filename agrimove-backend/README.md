@@ -1,6 +1,6 @@
 # AgriMove — Smart Agricultural Transport & Supply Chain Management Platform
 
-A production-grade MERN stack platform connecting farmers, logistics providers, drivers, and buyers for end-to-end agricultural shipment management.
+Express and PostgreSQL services for Farmer, Agent, Driver and Admin dashboards.
 
 ---
 
@@ -30,7 +30,7 @@ AgriMove connects:
 | Role | Capabilities |
 |---|---|
 | **Farmer** | Create shipment requests, track deliveries, manage profile |
-| **Buyer** | Receive and confirm shipments, track orders |
+| **Agent** | Quote freight and dispatch verified fleet pairs |
 | **Logistics Provider** | Manage fleet, drivers, accept shipment jobs, verify company |
 | **Driver** | Accept assignments, update GPS location, confirm delivery |
 | **Admin** | Verify providers, manage users, view platform analytics |
@@ -266,7 +266,7 @@ Errors include a `requestId` field for support tracing:
 - **Reuse detection** — if a used refresh token is presented, ALL sessions are terminated
 - **RBAC** — role checked by `authorize()` middleware, ownership verified in service layer
 
-Roles: `FARMER`, `BUYER`, `LOGISTICS_PROVIDER`, `DRIVER`, `ADMIN`, `SUPER_ADMIN`
+Roles: `FARMER`, `AGENT`, `LOGISTICS_PROVIDER`, `DRIVER`, `ADMIN`, `SUPER_ADMIN`
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the full security architecture.
 

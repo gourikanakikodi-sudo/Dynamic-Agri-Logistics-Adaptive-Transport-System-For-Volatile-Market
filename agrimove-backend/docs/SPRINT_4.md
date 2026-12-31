@@ -95,21 +95,21 @@
 
 ## RBAC Matrix
 
-| Operation                   | FARMER | BUYER | PROVIDER | DRIVER | ADMIN | SUPER |
-|-----------------------------|--------|-------|----------|--------|-------|-------|
-| Own profile CRUD            | ✓      | ✓     | ✓        | ✓      | ✓     | ✓     |
-| Change own password         | ✓      | ✓     | ✓        | ✓      | ✓     | ✓     |
-| Upload own avatar           | ✓      | ✓     | ✓        | ✓      | ✓     | ✓     |
-| Manage own provider         | ✗      | ✗     | ✓        | ✗      | ✓     | ✓     |
-| Upload provider documents   | ✗      | ✗     | ✓        | ✗      | ✓     | ✓     |
-| Create/manage own drivers   | ✗      | ✗     | ✓        | ✗      | ✓     | ✓     |
-| Update own availability     | ✗      | ✗     | ✓        | ✓      | ✓     | ✓     |
-| Update own GPS location     | ✗      | ✗     | ✗        | ✓      | ✗     | ✗     |
-| Create/manage own vehicles  | ✗      | ✗     | ✓        | ✗      | ✓     | ✓     |
-| Assign driver to vehicle    | ✗      | ✗     | ✓        | ✗      | ✓     | ✓     |
-| Verify providers            | ✗      | ✗     | ✗        | ✗      | ✓     | ✓     |
-| Admin user management       | ✗      | ✗     | ✗        | ✗      | ✓     | ✓     |
-| Read audit logs             | ✗      | ✗     | ✗        | ✗      | ✓     | ✓     |
+| Operation                   | FARMER | PROVIDER | DRIVER | ADMIN | SUPER |
+|-----------------------------|--------|----------|--------|-------|-------|
+| Own profile CRUD            | ✓      | ✓        | ✓      | ✓     | ✓     |
+| Change own password         | ✓      | ✓        | ✓      | ✓     | ✓     |
+| Upload own avatar           | ✓      | ✓        | ✓      | ✓     | ✓     |
+| Manage own provider         | ✗      | ✓        | ✗      | ✓     | ✓     |
+| Upload provider documents   | ✗      | ✓        | ✗      | ✓     | ✓     |
+| Create/manage own drivers   | ✗      | ✓        | ✗      | ✓     | ✓     |
+| Update own availability     | ✗      | ✓        | ✓      | ✓     | ✓     |
+| Update own GPS location     | ✗      | ✗        | ✓      | ✗     | ✗     |
+| Create/manage own vehicles  | ✗      | ✓        | ✗      | ✓     | ✓     |
+| Assign driver to vehicle    | ✗      | ✓        | ✗      | ✓     | ✓     |
+| Verify providers            | ✗      | ✗        | ✗      | ✓     | ✓     |
+| Admin user management       | ✗      | ✗        | ✗      | ✓     | ✓     |
+| Read audit logs             | ✗      | ✗        | ✗      | ✓     | ✓     |
 
 ---
 
@@ -267,4 +267,4 @@ Before Sprint 5 (Shipment & Quotation Management), ensure:
 1. A real MongoDB Atlas URI is configured in `.env`
 2. `NODE_ENV=development` for production-like logging
 3. At least one verified LOGISTICS_PROVIDER exists in the database
-4. At least one FARMER and one BUYER exist in the database
+4. At least one FARMER and one AGENT exist in the database

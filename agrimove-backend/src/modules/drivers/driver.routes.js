@@ -16,11 +16,14 @@ const {
   updateAvailabilitySchema,
   updateLocationSchema,
   listDriversQuerySchema,
+  eligibleDriverQuerySchema,
+  invitationIdSchema,
 } = require('./driver.validator');
 const { ROLES } = require('../../constants/roles.constants');
 
 const router = Router();
 router.use(authenticate);
+router.patch('/:id/verify', authorize(ROLES.ADMIN, ROLES.SUPER_ADMIN), ctrl.verifyDriver);
 
 // Must be before /:id to avoid route conflict
 router.get(
@@ -36,10 +39,18 @@ router.get(
   ctrl.getMyProfile
 );
 
+router.get('/eligible', authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
+  validate(eligibleDriverQuerySchema, 'query'), ctrl.findEligibleDriver);
+router.get('/me/provider-invitations', authorize(ROLES.DRIVER), ctrl.listMyProviderInvitations);
+router.post('/me/provider-invitations/:invitationId/accept', authorize(ROLES.DRIVER),
+  validate(invitationIdSchema, 'params'), ctrl.acceptProviderInvitation);
+router.post('/me/provider-invitations/:invitationId/decline', authorize(ROLES.DRIVER),
+  validate(invitationIdSchema, 'params'), ctrl.declineProviderInvitation);
+
 // POST /api/v1/drivers
 router.post(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   validate(createDriverSchema),
   ctrl.createDriver
 );
@@ -53,7 +64,11 @@ router.get(
 );
 
 // GET /api/v1/drivers/:id
-router.get('/:id', ctrl.getDriverById);
+router.get(
+  '/:id',
+  authorize(ROLES.DRIVER, ROLES.AGENT, ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN),
+  ctrl.getDriverById
+);
 
 // PATCH /api/v1/drivers/:id
 router.patch(

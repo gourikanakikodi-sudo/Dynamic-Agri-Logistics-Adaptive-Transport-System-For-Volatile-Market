@@ -63,11 +63,11 @@ const createDailyRotateTransport = (filename, level) =>
 // ─── Transports ───────────────────────────────────────────────────────────────
 const transports = [];
 
-if (config.server.isDev) {
-  // Development: colorized console output
+if (config.server.isDev || config.server.nodeEnv === 'test') {
+  // Development and tests: console output; tests must not write repository log files.
   transports.push(
     new winston.transports.Console({
-      level: 'debug',
+      level: config.server.nodeEnv === 'test' ? 'info' : 'debug',
       format: consoleFormat,
     })
   );

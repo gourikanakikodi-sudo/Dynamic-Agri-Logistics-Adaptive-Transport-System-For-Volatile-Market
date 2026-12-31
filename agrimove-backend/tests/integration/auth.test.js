@@ -6,6 +6,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env.test') });
 
 const app      = require('../../src/app');
 const UserRepo = require('../../src/db/repositories/user.repository');
+const { hashOTP, getOTPExpiry } = require('../../src/utils/generateOTP');
 const { validUserPayload } = require('../helpers/fixtures');
 
 // jest.setup.js handles PG pool setup and table truncation between suites.
@@ -43,6 +44,57 @@ describe('POST /api/v1/auth/register', () => {
     await registerAndActivate(payload);
     const res = await request(app).post('/api/v1/auth/register').send(payload);
     expect(res.status).toBe(409);
+  });
+
+  it('keeps a retried pending registration aligned with the credentials and phone used at login', async () => {
+    const original = validUserPayload();
+    const first = await request(app).post('/api/v1/auth/register').send(original);
+    expect([201, 503]).toContain(first.status);
+    expect(await UserRepo.findByEmail(original.email)).not.toBeNull();
+
+    const replacement = validUserPayload({
+      fullName: 'Updated Agent',
+      email: original.email,
+      role: 'AGENT',
+      password: 'UpdatedAgent2',
+    });
+    const retry = await request(app).post('/api/v1/auth/register').send(replacement);
+    expect([201, 503]).toContain(retry.status);
+
+    const pending = await UserRepo.findByEmail(original.email, { withPassword: true });
+    expect(pending.phone).toBe(replacement.phone);
+    expect(pending.role).toBe('AGENT');
+    expect(await pending.comparePassword(replacement.password)).toBe(true);
+
+    const knownOtp = '123456';
+    await UserRepo.setEmailOTP(pending.id, {
+      otpHash: await hashOTP(knownOtp),
+      otpExpiry: getOTPExpiry(),
+    });
+    const verification = await request(app)
+      .post('/api/v1/auth/verify-email')
+      .send({ email: original.email, otp: knownOtp });
+    expect(verification.status).toBe(200);
+
+    const login = await request(app).post('/api/v1/auth/login').send({
+      phone: `0091${replacement.phone}`,
+      password: replacement.password,
+    });
+    expect(login.status).toBe(200);
+    expect(login.body.data.user.role).toBe('AGENT');
+  });
+
+  it('treats 10 digit and +91 mobile numbers as the same account during registration', async () => {
+    const original = validUserPayload();
+    const response = await request(app).post('/api/v1/auth/register').send(original);
+    expect([201, 503]).toContain(response.status);
+
+    const duplicate = validUserPayload({
+      phone: `+91${original.phone}`,
+    });
+    const result = await request(app).post('/api/v1/auth/register').send(duplicate);
+    expect(result.status).toBe(409);
+    expect(result.body.message).toMatch(/phone number already exists/i);
   });
 
   it('rejects SUPER_ADMIN role (not registerable)', async () => {
@@ -253,6 +305,61 @@ describe('POST /api/v1/auth/forgot-password', () => {
       .send({ email: 'nobody@nowhere.test' });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+  });
+
+  it('resets a verified user password through an OTP and allows login with the new password', async () => {
+    const payload = validUserPayload();
+    await registerAndActivate(payload);
+
+    const requested = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: payload.email });
+    expect(requested.status).toBe(200);
+
+    const user = await UserRepo.findByEmail(payload.email);
+    const knownOtp = '482731';
+    await UserRepo.setPasswordResetOTP(user.id, {
+      otpHash: await hashOTP(knownOtp),
+      otpExpiry: getOTPExpiry(),
+    });
+
+    const reset = await request(app)
+      .post('/api/v1/auth/reset-password')
+      .send({
+        email: payload.email,
+        otp: knownOtp,
+        newPassword: 'RecoveredPass9',
+        confirmPassword: 'RecoveredPass9',
+      });
+    expect(reset.status).toBe(200);
+
+    const login = await request(app).post('/api/v1/auth/login').send({
+      phone: `+91${payload.phone}`,
+      password: 'RecoveredPass9',
+    });
+    expect(login.status).toBe(200);
+    expect(login.body.data.user.email).toBe(payload.email);
+  });
+
+  it('resends an OTP for a pending registration after the resend cooldown', async () => {
+    const payload = validUserPayload();
+    const registered = await request(app).post('/api/v1/auth/register').send(payload);
+    expect([201, 503]).toContain(registered.status);
+
+    const pending = await UserRepo.findByEmail(payload.email);
+    await global.pgPool.query(
+      `UPDATE users SET email_otp_expiry = NOW() - INTERVAL '2 minutes' WHERE id = $1`,
+      [pending.id]
+    );
+
+    const resent = await request(app)
+      .post('/api/v1/auth/resend-otp')
+      .send({ email: payload.email });
+    expect(resent.status).toBe(200);
+
+    const refreshed = await UserRepo.findByEmail(payload.email, { withOTP: true });
+    expect(refreshed.emailVerificationOTP).toBeTruthy();
+    expect(new Date(refreshed.emailVerificationOTPExpiry).getTime()).toBeGreaterThan(Date.now());
   });
 });
 

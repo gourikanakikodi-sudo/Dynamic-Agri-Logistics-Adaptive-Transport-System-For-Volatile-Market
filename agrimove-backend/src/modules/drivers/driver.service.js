@@ -13,6 +13,7 @@
 
 const DriverRepo   = require('../../db/repositories/driver.repository');
 const ProviderRepo = require('../../db/repositories/provider.repository');
+const DriverInvitationRepo = require('../../db/repositories/driverInvitation.repository');
 const ApiError     = require('../../utils/ApiError');
 
 // Normalise IDs that may be UUID strings or objects with _id/id
@@ -36,51 +37,53 @@ const createDriver = async (actorUserId, data, actor) => {
   if (!provider) {
     throw new ApiError(HTTP_STATUS.FORBIDDEN, 'You must have a verified logistics provider profile to add drivers.');
   }
-  if (provider.verificationStatus !== 'VERIFIED') {
+  if (provider.verificationStatus !== 'VERIFIED' || !provider.isActive) {
     throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Your provider profile must be verified before adding drivers.');
   }
 
-  const user = await DriverRepo.findUserById(data.userId);
-  if (
-    !user ||
-    user.is_deleted ||
-    user.status !== 'ACTIVE' ||
-    user.role !== ROLES.DRIVER
-  ) {
-    throw new ApiError(
-      HTTP_STATUS.BAD_REQUEST,
-      'Select an existing active user account with the DRIVER role.'
-    );
-  }
-
-  const exists = await DriverRepo.existsByUserId(data.userId);
-  if (exists) {
-    throw new ApiError(HTTP_STATUS.CONFLICT, 'This user already has a driver profile.');
-  }
-
-  const driver = await DriverRepo.create({
-    userId:        data.userId,
-    providerId:    provider._id,
-    employeeId:    data.employeeId,
+  const invitation = await DriverInvitationRepo.create({
+    userId: data.userId,
+    providerId: provider._id,
+    invitedByUserId: actorUserId,
+    employeeId: data.employeeId,
     licenseNumber: data.licenseNumber,
-    licenseType:   data.licenseType,
+    licenseType: data.licenseType,
     licenseExpiry: new Date(data.licenseExpiry),
   });
+  if (!invitation) {
+    throw new ApiError(HTTP_STATUS.CONFLICT,
+      'This Driver account is inactive, unverified, already linked, or has a pending fleet invitation.');
+  }
 
   AuditLogService.log({
-    eventType:   AUDIT_EVENTS.DRIVER_CREATED,
+    eventType:   AUDIT_EVENTS.DRIVER_UPDATED,
     actorId:     actor._id,
     actorRole:   actor.role,
-    targetId:    driver._id,
-    targetModel: 'Driver',
-    description: `Driver ${driver.licenseNumber} added by provider ${provider.companyName}`,
-    metadata:    { licenseType: driver.licenseType, providerId: provider._id },
+    targetId:    invitation.id,
+    targetModel: 'DriverProviderInvitation',
+    description: `Driver fleet invitation sent by provider ${provider.companyName}`,
+    metadata:    { licenseType: invitation.license_type, providerId: provider._id },
     ipAddress:   actor._ipAddress,
     userAgent:   actor._userAgent,
   });
 
-  return driver;
+  return invitation;
 };
+
+const findEligibleDriver = async (actorUserId, phone) => {
+  const provider = await ProviderRepo.findByUserId(actorUserId);
+  if (!provider || provider.verificationStatus !== 'VERIFIED' || !provider.isActive) {
+    throw new ApiError(HTTP_STATUS.FORBIDDEN,
+      'An active, verified logistics provider profile is required to search for Drivers.');
+  }
+  return DriverInvitationRepo.findEligibleUserByPhone(phone);
+};
+
+const listMyProviderInvitations = async (driverUserId) =>
+  DriverInvitationRepo.listPendingForDriver(driverUserId);
+
+const respondToProviderInvitation = async (driverUserId, invitationId, accept) =>
+  DriverInvitationRepo.respond({ invitationId, driverUserId, accept });
 
 // ─── getMyProfile ─────────────────────────────────────────────────────────────
 
@@ -105,12 +108,20 @@ const getDriverById = async (driverId, requestingUser) => {
   });
   assertExists(driver, 'Driver');
 
-  if (
-    requestingUser.role === ROLES.DRIVER &&
-    driver.userId?.id?.toString() !== requestingUser._id.toString() &&
-    driver.userId?._id?.toString() !== requestingUser._id.toString()
-  ) {
-    throw new ApiError(HTTP_STATUS.FORBIDDEN, 'You can only view your own driver profile.');
+  if (requestingUser.role === ROLES.DRIVER) {
+    if (str(driver.userId) !== str(requestingUser._id)) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, 'You can only view your own driver profile.');
+    }
+  } else if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(requestingUser.role)) {
+    const provider = await ProviderRepo.findByUserId(requestingUser._id);
+    if (!provider || provider.verificationStatus !== 'VERIFIED' || !provider.isActive) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, 'An active, verified provider profile is required.');
+    }
+    if (str(driver.providerId) !== str(provider._id || provider.id)) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Access denied. Driver does not belong to your provider profile.');
+    }
+  } else if (![ROLES.ADMIN, ROLES.SUPER_ADMIN].includes(requestingUser.role)) {
+    throw new ApiError(HTTP_STATUS.FORBIDDEN, 'You are not allowed to view this driver profile.');
   }
 
   return driver;
@@ -387,6 +398,9 @@ const getAvailableDrivers = async (actorUserId) => {
 
 module.exports = {
   createDriver,
+  findEligibleDriver,
+  listMyProviderInvitations,
+  respondToProviderInvitation,
   getDriverById,
   getMyProfile,
   listDrivers,

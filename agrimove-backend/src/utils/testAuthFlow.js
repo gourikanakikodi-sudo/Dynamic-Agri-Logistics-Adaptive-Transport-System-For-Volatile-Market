@@ -64,7 +64,7 @@ function post(urlPath, body) {
 function dashboardFor(role) {
   return {
     FARMER:             '/farmer   → FarmerDashboard',
-    BUYER:              '/farmer   → FarmerDashboard (shared with FARMER)',
+    AGENT:              '/agent    → AgentDashboard',
     LOGISTICS_PROVIDER: '/logistics → LogisticsDashboard',
     DRIVER:             '/driver   → DriverDashboard',
     ADMIN:              '/admin    → AdminDashboard',
@@ -79,7 +79,7 @@ const rndPh = () => '9' + String(Math.floor(100000000 + Math.random() * 90000000
 
 const TEST_ROLES = [
   { role: 'FARMER',             email: `farmer.${ts}@agrimove.test`,   password: 'TestPass1', phone: rndPh() },
-  { role: 'BUYER',              email: `buyer.${ts}@agrimove.test`,    password: 'TestPass1', phone: rndPh() },
+  { role: 'AGENT',              email: `agent.${ts}@agrimove.test`,    password: 'TestPass1', phone: rndPh() },
   { role: 'LOGISTICS_PROVIDER', email: `provider.${ts}@agrimove.test`, password: 'TestPass1', phone: rndPh() },
   { role: 'DRIVER',             email: `driver.${ts}@agrimove.test`,   password: 'TestPass1', phone: rndPh() },
 ];

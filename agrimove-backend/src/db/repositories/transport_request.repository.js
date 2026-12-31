@@ -12,7 +12,7 @@ const { pgPool } = require('../../config/postgres');
 // ─── Column list ──────────────────────────────────────────────────────────────
 
 const COLS = `
-  id, requester_id, crop_id,
+  id, requester_id, crop_id, listing_id,
   crop_name, crop_category, perishability_level,
   quantity_tonnes, unit,
   pickup_address, pickup_city, pickup_state, pickup_lng, pickup_lat,
@@ -32,6 +32,7 @@ const rowToRequest = (row, cropRow, requesterRow) => {
   const req = {
     _id:  row.id,
     id:   row.id,
+    listingId: row.listing_id,
     requesterId: row.requester_id,
     cropId:      row.crop_id,
     cropName:           row.crop_name,
@@ -130,7 +131,7 @@ const findById = async (id, { withCrop = false, withRequester = false } = {}) =>
 /** Paginated list with role-scoped filters. */
 const list = async ({
   page = 1, limit = 10, sort = 'created_at', order = 'desc',
-  requesterId, status, statuses, cropId,
+  requesterId, status, statuses, cropId, excludeRejectedByProviderId,
 } = {}) => {
   const offset     = (page - 1) * limit;
   const conditions = [];
@@ -148,6 +149,13 @@ const list = async ({
     params.push(status);
   }
   if (cropId)      { conditions.push(`crop_id = $${pi++}`);      params.push(cropId); }
+  if (excludeRejectedByProviderId) {
+    conditions.push(`NOT EXISTS (
+      SELECT 1 FROM provider_request_rejections prr
+      WHERE prr.request_id = transport_requests.id AND prr.provider_id = $${pi++}
+    )`);
+    params.push(excludeRejectedByProviderId);
+  }
 
   const where   = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const sortCol = ['created_at','updated_at','status','delivery_deadline'].includes(sort) ? sort : 'created_at';
@@ -195,7 +203,7 @@ const create = async ({
   pickupLocation, destination,
   requestedPickupTime, deliveryDeadline,
   preferredVehicleType, budgetMax, specialRequirements, notes,
-  status = 'DRAFT',
+  status = 'DRAFT', listingId = null,
 }) => {
   const { rows } = await pgPool.query(
     `INSERT INTO transport_requests (
@@ -206,8 +214,8 @@ const create = async ({
        destination_address, destination_city, destination_state, destination_lng, destination_lat,
        requested_pickup_time, delivery_deadline,
        preferred_vehicle_type, budget_max, special_requirements, notes,
-       status
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+       status, listing_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
      RETURNING ${COLS}`,
     [
       requesterId, cropId,
@@ -219,7 +227,7 @@ const create = async ({
       destination.coordinates?.[0]   ?? null, destination.coordinates?.[1]   ?? null,
       requestedPickupTime, deliveryDeadline,
       preferredVehicleType || null, budgetMax ?? null, specialRequirements || null, notes || null,
-      status,
+      status, listingId,
     ]
   );
   return rowToRequest(rows[0], null, null);
@@ -272,11 +280,23 @@ const updateById = async (id, fields) => {
 
 // ─── Exports ──────────────────────────────────────────────────────────────────
 
+const updateMatchingResults = async (id, matchingResults) => {
+  const status = matchingResults.length > 0 ? 'MATCHED' : 'OPEN';
+  const { rows } = await pgPool.query(
+    `UPDATE transport_requests
+     SET status = $2, matching_results = $3::jsonb, updated_at = NOW()
+     WHERE id = $1 AND status IN ('OPEN', 'MATCHED') AND booking_id IS NULL
+     RETURNING ${COLS}`,
+    [id, status, JSON.stringify(matchingResults)]
+  );
+  return rows[0] ? rowToRequest(rows[0], null, null) : null;
+};
 module.exports = {
   findById,
   list,
   create,
   updateById,
+  updateMatchingResults,
   // expose raw pool for use in transactions
   pgPool,
 };

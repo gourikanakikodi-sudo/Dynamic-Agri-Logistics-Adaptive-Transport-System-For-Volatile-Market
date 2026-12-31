@@ -3,6 +3,7 @@
 const { z } = require('zod');
 
 const createCropListingSchema = z.object({
+  cropId: z.string().uuid(),
   cropType: z.string().trim().min(1).max(100),
   quantityKg: z.coerce.number().positive().max(10000000),
   unit: z.string().trim().min(1).max(20).optional(),

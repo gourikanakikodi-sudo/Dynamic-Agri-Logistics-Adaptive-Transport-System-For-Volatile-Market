@@ -182,8 +182,8 @@ const create = async (data, client = pgPool) => {
   const { rows } = await client.query(
     `INSERT INTO quotations (
        transport_request_id, provider_id, proposed_price,
-       estimated_pickup_date, estimated_delivery_date, notes, status
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+       estimated_pickup_date, estimated_delivery_date, notes, status, vehicle_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
      RETURNING ${COLS}`,
     [
       data.transportRequestId,
@@ -193,6 +193,7 @@ const create = async (data, client = pgPool) => {
       data.estimatedDeliveryDate ? new Date(data.estimatedDeliveryDate) : null,
       data.notes || '',
       data.status || 'PENDING',
+      data.vehicleId || null,
     ]
   );
   return findById(rows[0].id, {}, client);
@@ -331,24 +332,19 @@ const acceptQuotationTx = async (quotationId, actorUserId, actorRole) => {
       [quotationId]
     );
 
-    // 9. Find provider vehicle (if available) to assign
-    let vehicleId = null;
-    const { rows: providerVehicles } = await client.query(
-      `SELECT id, status FROM vehicles 
-       WHERE provider_id = $1 AND is_deleted = FALSE 
-       ORDER BY (status = 'AVAILABLE') DESC, created_at ASC 
-       LIMIT 1`,
-      [qRow.provider_id]
+    // Reserve an eligible vehicle while the request and quotation are locked.
+    const { rows: [vehicle] } = await client.query(
+      `SELECT v.id FROM vehicles v JOIN crops c ON c.id=$3
+       WHERE v.provider_id=$1 AND NOT v.is_deleted AND v.status='AVAILABLE'
+         AND v.capacity_weight_tons >= $2
+         AND (NOT c.requires_refrigeration OR v.vehicle_type='REFRIGERATED_TRUCK')
+         AND ($4::uuid IS NULL OR v.id=$4)
+       ORDER BY v.created_at, v.id LIMIT 1 FOR UPDATE OF v`,
+      [qRow.provider_id, trRow.quantity_tonnes, trRow.crop_id, qRow.vehicle_id || null]
     );
-    if (providerVehicles.length > 0) {
-      vehicleId = providerVehicles[0].id;
-      if (providerVehicles[0].status === 'AVAILABLE') {
-        await client.query(
-          `UPDATE vehicles SET status = 'ASSIGNED', updated_at = NOW() WHERE id = $1`,
-          [vehicleId]
-        );
-      }
-    }
+    if (!vehicle) throw new ApiError(409, 'No eligible vehicle is available for this quotation.');
+    const vehicleId = vehicle.id;
+    await client.query("UPDATE vehicles SET status='ASSIGNED' WHERE id=$1", [vehicleId]);
 
     // 10. Create or associate booking
     const { rows: existingBookings } = await client.query(

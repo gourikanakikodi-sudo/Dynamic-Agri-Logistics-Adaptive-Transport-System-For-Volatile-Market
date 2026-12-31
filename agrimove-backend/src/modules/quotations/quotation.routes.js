@@ -24,9 +24,9 @@ const {
 const { ROLES } = require('../../constants/roles.constants');
 
 // Roles that can interact with quotations as shippers (accept / reject)
-const SHIPPER_ROLES   = [ROLES.FARMER, ROLES.BUYER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
+const SHIPPER_ROLES   = [ROLES.FARMER, ROLES.AGENT, ROLES.ADMIN, ROLES.SUPER_ADMIN];
 // Roles that can submit / manage quotations
-const PROVIDER_ROLES  = [ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN];
+const PROVIDER_ROLES  = [ROLES.AGENT, ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN];
 // Any authenticated user may read quotations (service enforces visibility)
 // so no authorize() on read endpoints — authenticate() is sufficient.
 

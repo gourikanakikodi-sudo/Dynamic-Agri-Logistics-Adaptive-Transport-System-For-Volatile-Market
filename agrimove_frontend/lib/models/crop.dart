@@ -5,6 +5,8 @@ class CropListing {
   final String? farmerName;
   final String cropType;
   final double quantityKg;
+  final double availableQuantityKg;
+  final double reservedQuantityKg;
   final String unit;
   final double askingPricePerKg;
   final String location;
@@ -21,6 +23,8 @@ class CropListing {
     this.farmerName,
     required this.cropType,
     required this.quantityKg,
+    double? availableQuantityKg,
+    this.reservedQuantityKg = 0,
     this.unit = 'kg',
     required this.askingPricePerKg,
     required this.location,
@@ -29,7 +33,23 @@ class CropListing {
     this.description,
     required this.status,
     required this.harvestDate,
-  });
+  }) : availableQuantityKg = availableQuantityKg ?? quantityKg;
+
+  static double quantityToKg(double quantity, String unit) {
+    final multiplier = switch (unit.trim().toLowerCase()) {
+      'kg' => 1.0,
+      'quintal' => 100.0,
+      'ton' || 'tonne' || 'tonnes' => 1000.0,
+      _ => throw ArgumentError.value(
+          unit, 'unit', 'Unsupported crop quantity unit'),
+    };
+    return quantity * multiplier;
+  }
+
+  static double quantityFromKg(double quantityKg, String unit) =>
+      quantityKg / quantityToKg(1, unit);
+
+  double get quantityInUnit => quantityFromKg(quantityKg, unit);
 
   factory CropListing.fromJson(Map<String, dynamic> json) {
     return CropListing(
@@ -41,6 +61,12 @@ class CropListing {
       quantityKg: (json['quantityKg'] as num?)?.toDouble() ??
           (json['quantity'] as num?)?.toDouble() ??
           0.0,
+      availableQuantityKg: (json['availableQuantityKg'] as num?)?.toDouble() ??
+          (json['quantityKg'] as num?)?.toDouble() ??
+          (json['quantity'] as num?)?.toDouble() ??
+          0.0,
+      reservedQuantityKg:
+          (json['reservedQuantityKg'] as num?)?.toDouble() ?? 0.0,
       unit: json['unit'] ?? 'kg',
       askingPricePerKg: (json['askingPricePerKg'] as num?)?.toDouble() ??
           (json['expectedPrice'] as num?)?.toDouble() ??
@@ -62,6 +88,8 @@ class CropListing {
       'farmerName': farmerName,
       'cropType': cropType,
       'quantityKg': quantityKg,
+      'availableQuantityKg': availableQuantityKg,
+      'reservedQuantityKg': reservedQuantityKg,
       'unit': unit,
       'askingPricePerKg': askingPricePerKg,
       'location': location,

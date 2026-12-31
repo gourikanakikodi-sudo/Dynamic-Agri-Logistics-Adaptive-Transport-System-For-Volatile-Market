@@ -45,7 +45,7 @@ const loads = [
   ['Onion', 'Onion', 800, 'Gadag', 'Hubballi', 3200, 2, 'Annigeri', 245, 'OVERDUE'],
   ['Maize (Corn)', 'Maize', 1800, 'Belagavi', 'Dharwad', 4500, 3, 'Kittur', 1, 'DRAFT'],
   ['Banana', 'Banana', 600, 'Chamarajanagar', 'Mysuru', 2500, 4, 'Nanjangud', 0.9, 'DRAFT'],
-  ['Sugarcane', 'Sugarcane', 5000, 'Bagalkot', 'Belagavi', 8500, 2, 'Lokapur', 78, 'ISSUED'],
+  ['Wheat', 'Wheat', 5000, 'Bagalkot', 'Belagavi', 8500, 2, 'Lokapur', 78, 'ISSUED'],
   ['Ragi', 'Ragi', 900, 'Mandya', 'Bengaluru', 3800, 1, null, -18, null],
 ];
 const key = (i) => 'a671e026-0000-4000-8000-00000000000' + i;
@@ -54,7 +54,7 @@ async function seed(db) {
   const [target] = await rows('select current_database() as db,host(inet_server_addr()) as host');
   if (
     process.env.NODE_ENV === 'production' ||
-    target.db !== 'agrimove' ||
+    target.db !== 'agrimove_manual' ||
     !['127.0.0.1', '::1'].includes(target.host)
   )
     throw Error('Local demo only');
@@ -137,7 +137,7 @@ async function seed(db) {
     i,
     [catalog, crop_name, kg, from, to, fare, k, via, hours, payment],
   ] of loads.entries()) {
-    const [farmer] = await rows(
+    let [farmer] = await rows(
       "select id from users where role='FARMER' and status='ACTIVE' and not is_deleted and phone=$1",
       [
         [
@@ -151,6 +151,11 @@ async function seed(db) {
         ][i],
       ]
     );
+    if (!farmer) {
+      [farmer] = await rows(
+        "select id from users where email='farmer@agrimove.example' and role='FARMER' and status='ACTIVE' and not is_deleted"
+      );
+    }
     const [c] = await rows('select * from crops where name=$1 and is_active', [catalog]);
     if (!farmer || !c) throw Error('Missing demo farmer or crop for ' + catalog);
     const { vehicle_id, driver_id, user_id, type } = pairs[k];
@@ -197,7 +202,6 @@ async function seed(db) {
       transport_request_id: request_id,
       provider_id,
       proposed_price: fare,
-      ...pricing,
       status: 'ACCEPTED',
       created_at: time(-25),
     });

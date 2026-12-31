@@ -95,6 +95,10 @@ const config = {
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 15 * 60 * 1000, // 15 min
     max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
     authMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 10,
+    // Relaxed limits for localhost demos. The middleware always selects the
+    // strict max/authMax values whenever NODE_ENV=production.
+    devMax: parseInt(process.env.RATE_LIMIT_DEV_MAX, 10) || 5000,
+    devAuthMax: parseInt(process.env.AUTH_RATE_LIMIT_DEV_MAX, 10) || 300,
   },
 
   otp: {

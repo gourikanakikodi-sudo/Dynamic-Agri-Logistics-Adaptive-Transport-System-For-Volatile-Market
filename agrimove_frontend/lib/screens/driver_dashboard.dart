@@ -1,3 +1,5 @@
+import '../widgets/bento.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/trip.dart';
@@ -21,6 +23,9 @@ class DriverDashboard extends StatefulWidget {
 
 class _DriverDashboardState extends State<DriverDashboard> {
   List<TripAssignment> _assignedTrips = [];
+  List<Map<String, dynamic>> _providerInvitations = [];
+  final Set<String> _respondingInvitations = {};
+  Timer? _refreshTimer;
   bool _isLoading = false;
   String? _errorMessage;
   String _selectedFilter = 'ALL';
@@ -29,19 +34,34 @@ class _DriverDashboardState extends State<DriverDashboard> {
   void initState() {
     super.initState();
     _fetchAssignedTrips();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted && !_isLoading) _fetchAssignedTrips(silent: true);
+    });
   }
 
-  Future<void> _fetchAssignedTrips() async {
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetchAssignedTrips({bool silent = false}) async {
     final auth = Provider.of<AuthService>(context, listen: false);
     if (auth.token == null) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
+
+    // Invitation loading is independent of trip loading: a new Driver account
+    // can consent to a fleet link before it has a Driver profile or trips.
+    _fetchProviderInvitations(auth.token!);
 
     try {
       final trips = await ApiService.getAssignedTrips(auth.token!);
@@ -57,7 +77,39 @@ class _DriverDashboardState extends State<DriverDashboard> {
         });
       }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && !silent) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _fetchProviderInvitations(String token) async {
+    try {
+      final invitations = await ApiService.getMyProviderInvitations(token);
+      if (mounted) setState(() => _providerInvitations = invitations);
+    } catch (_) {
+      // Keep trip operations available if invitations cannot be fetched.
+    }
+  }
+
+  Future<void> _respondToInvitation(Map<String, dynamic> invitation,
+      {required bool accept}) async {
+    final id = invitation['id']?.toString();
+    final token = Provider.of<AuthService>(context, listen: false).token;
+    if (id == null || token == null || _respondingInvitations.contains(id)) return;
+    setState(() => _respondingInvitations.add(id));
+    try {
+      await ApiService.respondToProviderInvitation(token, id, accept: accept);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(accept ? 'Fleet invitation accepted.' : 'Fleet invitation declined.'),
+      ));
+      await _fetchProviderInvitations(token);
+      if (accept) await _fetchAssignedTrips();
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(error.toString().replaceFirst('Exception: ', '')),
+      ));
+    } finally {
+      if (mounted) setState(() => _respondingInvitations.remove(id));
     }
   }
 
@@ -69,7 +121,10 @@ class _DriverDashboardState extends State<DriverDashboard> {
         return _assignedTrips.where((t) => t.status == 'ACCEPTED').toList();
       case 'PICKUP':
         return _assignedTrips
-            .where((t) => t.status == 'EN_ROUTE_PICKUP' || t.status == 'AT_PICKUP' || t.status == 'PICKED_UP')
+            .where((t) =>
+                t.status == 'EN_ROUTE_PICKUP' ||
+                t.status == 'AT_PICKUP' ||
+                t.status == 'PICKED_UP')
             .toList();
       case 'IN_TRANSIT':
         return _assignedTrips
@@ -110,7 +165,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
   // Resolved availability based on current active trips
   String get _derivedAvailabilityStatus {
-    if (_countActiveDeliveries > 0 || _countPendingPickup > 0) return 'IN_TRANSIT';
+    if (_countActiveDeliveries > 0 || _countPendingPickup > 0)
+      return 'IN_TRANSIT';
     if (_countAssigned > 0) return 'AVAILABLE';
     return 'AVAILABLE';
   }
@@ -130,9 +186,10 @@ class _DriverDashboardState extends State<DriverDashboard> {
     return Scaffold(
       backgroundColor: AppColors.backgroundLight,
       appBar: AppBar(
-        title: const Text('AgriMove Driver Console'),
-        backgroundColor: AppColors.primaryGreen,
-        foregroundColor: Colors.white,
+        title: const DashboardTitle('AgriMove Driver Console'),
+        backgroundColor: AppColors.surfaceWhite,
+        actionsIconTheme: const IconThemeData(color: AppColors.primaryGreen),
+        foregroundColor: AppColors.charcoal,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -168,7 +225,12 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
                 // Availability Status Card
                 _buildAvailabilityCard(assignedVehiclePlate),
-                const SizedBox(height: AppDimensions.spacingLg),
+                const SizedBox(height: 14),
+
+                if (_providerInvitations.isNotEmpty) ...[
+                  _buildProviderInvitations(),
+                  const SizedBox(height: AppDimensions.spacingMd),
+                ],
 
                 // KPI Stat Cards Grid (4 Cards)
                 _buildKpiGrid(),
@@ -189,138 +251,59 @@ class _DriverDashboardState extends State<DriverDashboard> {
     );
   }
 
-  Widget _buildDriverHeader(
-    String driverName,
-    String driverPhone,
-    String vehiclePlate,
-    String vehicleType,
-  ) {
-    final statusColor = _derivedAvailabilityStatus == 'IN_TRANSIT'
-        ? AppColors.warningAmber
-        : AppColors.successGreen;
-    final statusLabel = _derivedAvailabilityStatus == 'IN_TRANSIT'
-        ? 'On Active Duty'
-        : 'Available';
-
-    return Container(
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.secondaryGreen, AppColors.primaryGreen],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+  Widget _buildProviderInvitations() => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(AppDimensions.spacingMd),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Fleet invitations', style: TextStyle(
+              fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.textDark,
+            )),
+            const SizedBox(height: 8),
+            for (final invitation in _providerInvitations) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(child: Icon(Icons.local_shipping_outlined)),
+                title: Text(invitation['companyName']?.toString() ?? 'Logistics provider'),
+                subtitle: Text([
+                  'Licence: ${invitation['licenseNumber'] ?? '—'}',
+                  'Class: ${invitation['licenseType'] ?? '—'}',
+                  'Expires: ${invitation['licenseExpiry'] ?? '—'}',
+                ].join('\n')),
+                isThreeLine: true,
+              ),
+              Align(alignment: Alignment.centerRight, child: Wrap(spacing: 8, children: [
+                TextButton(
+                  onPressed: _respondingInvitations.contains(invitation['id'])
+                      ? null : () => _respondToInvitation(invitation, accept: false),
+                  child: const Text('Decline'),
+                ),
+                FilledButton.icon(
+                  onPressed: _respondingInvitations.contains(invitation['id'])
+                      ? null : () => _respondToInvitation(invitation, accept: true),
+                  icon: const Icon(Icons.check, size: 18),
+                  label: const Text('Accept'),
+                ),
+              ])),
+              const Divider(),
+            ],
+          ]),
         ),
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      padding: const EdgeInsets.all(AppDimensions.spacingLg),
-      child: Row(
-        children: [
-          // Avatar
-          Container(
-            width: 64,
-            height: 64,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.18),
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white38, width: 2),
-            ),
-            child: const Icon(Icons.local_shipping_outlined, color: Colors.white, size: 34),
-          ),
-          const SizedBox(width: AppDimensions.spacingLg),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Name + Role badge
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        driverName.isNotEmpty ? driverName : 'Driver',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 20,
-                          letterSpacing: -0.2,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
-                        border: Border.all(color: Colors.white38, width: 0.8),
-                      ),
-                      child: const Text(
-                        'DRIVER',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 10,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                if (vehiclePlate.isNotEmpty)
-                  Text(
-                    'Vehicle: $vehiclePlate${vehicleType.isNotEmpty ? " ($vehicleType)" : ""}',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.88),
-                      fontSize: 13,
-                    ),
-                  ),
-                if (driverPhone.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    driverPhone,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.72),
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 6),
-                // Availability pill
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.25),
-                    borderRadius: BorderRadius.circular(AppDimensions.radiusPill),
-                    border: Border.all(color: statusColor, width: 0.8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.circle, size: 8, color: statusColor),
-                      const SizedBox(width: 5),
-                      Text(
-                        statusLabel,
-                        style: TextStyle(
-                          color: statusColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 10,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+      );
+
+  Widget _buildDriverHeader(String driverName, String driverPhone,
+          String vehiclePlate, String vehicleType) =>
+      WorkspaceHeader(
+          role: 'DRIVER',
+          name: driverName.isEmpty ? 'Driver' : driverName,
+          detail: [driverPhone, vehiclePlate, vehicleType]
+              .where((s) => s.isNotEmpty)
+              .join('  ·  '),
+          completed: _countCompleted,
+          total: _assignedTrips.length);
 
   Widget _buildAvailabilityCard(String vehiclePlate) {
-    final isActive = _derivedAvailabilityStatus != 'AVAILABLE' || _countAssigned > 0;
+    final isActive =
+        _derivedAvailabilityStatus != 'AVAILABLE' || _countAssigned > 0;
 
     return Container(
       decoration: BoxDecoration(
@@ -366,7 +349,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       ? '${_derivedAvailabilityStatus.replaceAll("_", " ")} • $vehiclePlate'
                       : _derivedAvailabilityStatus.replaceAll('_', ' '),
                   style: TextStyle(
-                    color: isActive ? AppColors.primaryGreen : AppColors.textMuted,
+                    color:
+                        isActive ? AppColors.primaryGreen : AppColors.textMuted,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -469,7 +453,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
               selectedColor: AppColors.primaryGreen,
               backgroundColor: AppColors.surfaceWhite,
               side: BorderSide(
-                color: isSelected ? AppColors.primaryGreen : AppColors.borderLight,
+                color:
+                    isSelected ? AppColors.primaryGreen : AppColors.borderLight,
               ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppDimensions.radiusPill),
@@ -488,7 +473,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
     if (_isLoading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 40),
-        child: Center(child: CircularProgressIndicator(color: AppColors.primaryGreen)),
+        child: Center(
+            child: CircularProgressIndicator(color: AppColors.primaryGreen)),
       );
     }
 
@@ -530,7 +516,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: trips.length,
-          separatorBuilder: (_, __) => const SizedBox(height: AppDimensions.spacingMd),
+          separatorBuilder: (_, __) =>
+              const SizedBox(height: AppDimensions.spacingMd),
           itemBuilder: (ctx, idx) => _buildTripCard(trips[idx]),
         ),
       ],
@@ -579,16 +566,21 @@ class _DriverDashboardState extends State<DriverDashboard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Top: Trip ID + Status badge
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
                           padding: const EdgeInsets.all(6),
                           decoration: BoxDecoration(
                             color: AppColors.accentSage,
-                            borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
+                            borderRadius:
+                                BorderRadius.circular(AppDimensions.radiusSm),
                           ),
                           child: const Icon(
                             Icons.inventory_2_outlined,
@@ -597,15 +589,16 @@ class _DriverDashboardState extends State<DriverDashboard> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
+                        Flexible(
+                            child: Text(
                           'TRIP #$displayId',
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             color: AppColors.primaryGreen,
                             fontSize: 14,
-                            fontFamily: 'monospace',
+                            fontFamily: 'Roboto',
                           ),
-                        ),
+                        )),
                       ],
                     ),
                     StatusBadge(status: trip.status),
@@ -616,7 +609,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
                 // Crop & weight
                 Row(
                   children: [
-                    const Icon(Icons.eco, color: AppColors.successGreen, size: 16),
+                    const Icon(Icons.eco,
+                        color: AppColors.successGreen, size: 16),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -644,7 +638,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.trip_origin, size: 14, color: AppColors.successGreen),
+                          const Icon(Icons.trip_origin,
+                              size: 14, color: AppColors.successGreen),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -664,12 +659,16 @@ class _DriverDashboardState extends State<DriverDashboard> {
                         padding: const EdgeInsets.only(left: 6),
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: Container(height: 10, width: 2, color: AppColors.borderLight),
+                          child: Container(
+                              height: 10,
+                              width: 2,
+                              color: AppColors.borderLight),
                         ),
                       ),
                       Row(
                         children: [
-                          const Icon(Icons.location_on, size: 14, color: AppColors.errorRed),
+                          const Icon(Icons.location_on,
+                              size: 14, color: AppColors.errorRed),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -691,10 +690,14 @@ class _DriverDashboardState extends State<DriverDashboard> {
                 const SizedBox(height: 10),
 
                 // Meta row: Vehicle plate + scheduled date
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 6,
                   children: [
-                    if (trip.vehiclePlate != null && trip.vehiclePlate!.isNotEmpty) ...[
-                      const Icon(Icons.local_shipping, size: 14, color: AppColors.textMuted),
+                    if (trip.vehiclePlate != null &&
+                        trip.vehiclePlate!.isNotEmpty) ...[
+                      const Icon(Icons.local_shipping,
+                          size: 14, color: AppColors.textMuted),
                       const SizedBox(width: 4),
                       Text(
                         trip.vehiclePlate!,
@@ -707,11 +710,13 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       const SizedBox(width: 12),
                     ],
                     if (scheduledDate.isNotEmpty) ...[
-                      const Icon(Icons.calendar_today_outlined, size: 13, color: AppColors.textMuted),
+                      const Icon(Icons.calendar_today_outlined,
+                          size: 13, color: AppColors.textMuted),
                       const SizedBox(width: 4),
                       Text(
                         scheduledDate,
-                        style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                        style: const TextStyle(
+                            fontSize: 12, color: AppColors.textMuted),
                       ),
                     ],
                   ],
@@ -719,15 +724,19 @@ class _DriverDashboardState extends State<DriverDashboard> {
                 const SizedBox(height: 14),
 
                 // Footer: Fare + action button
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
                           'Driver Fare',
-                          style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                          style: TextStyle(
+                              fontSize: 11, color: AppColors.textMuted),
                         ),
                         Text(
                           '₹${trip.price.toStringAsFixed(0)}',
@@ -752,12 +761,17 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       icon: const Icon(Icons.play_circle_outline, size: 16),
                       label: Text(_getCardActionLabel(trip.status)),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _getCardActionColor(trip.status),
+                        backgroundColor: AppColors.primaryGreen,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        textStyle: const TextStyle(
+                            fontFamily: 'Roboto',
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
+                          borderRadius:
+                              BorderRadius.circular(AppDimensions.radiusMd),
                         ),
                       ),
                     ),
@@ -793,26 +807,13 @@ class _DriverDashboardState extends State<DriverDashboard> {
     }
   }
 
-  Color _getCardActionColor(String status) {
-    switch (status) {
-      case 'DELIVERED':
-      case 'COMPLETED':
-        return AppColors.successGreen;
-      case 'IN_TRANSIT':
-      case 'ARRIVED':
-      case 'AT_DELIVERY':
-        return AppColors.infoBlue;
-      default:
-        return AppColors.primaryGreen;
-    }
-  }
-
   void _confirmLogout(BuildContext context, AuthService auth) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Sign Out'),
-        content: const Text('Are you sure you want to log out of your driver console?'),
+        content: const Text(
+            'Are you sure you want to log out of your driver console?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),

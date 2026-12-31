@@ -7,7 +7,6 @@ import 'screens/login_screen.dart';
 import 'screens/farmer_dashboard.dart';
 import 'screens/agent_dashboard.dart';
 import 'screens/driver_dashboard.dart';
-import 'screens/receiver_dashboard.dart';
 import 'screens/admin_dashboard.dart';
 
 void main() {
@@ -66,8 +65,6 @@ class AuthWrapper extends StatelessWidget {
         return const AgentDashboard();
       case UserRole.driver:
         return const DriverDashboard();
-      case UserRole.receiver:
-        return const ReceiverDashboard();
       case UserRole.admin:
         return const AdminDashboard();
     }

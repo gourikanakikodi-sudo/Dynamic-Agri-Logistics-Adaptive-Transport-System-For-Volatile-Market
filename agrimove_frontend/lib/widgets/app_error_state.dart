@@ -33,7 +33,8 @@ class AppErrorState extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.error_outline_rounded, color: AppColors.errorRed, size: 22),
+            const Icon(Icons.error_outline_rounded,
+                color: AppColors.errorRed, size: 22),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -47,7 +48,8 @@ class AppErrorState extends StatelessWidget {
             ),
             if (onRetry != null)
               IconButton(
-                icon: const Icon(Icons.refresh_rounded, color: AppColors.errorRed, size: 20),
+                icon: const Icon(Icons.refresh_rounded,
+                    color: AppColors.errorRed, size: 20),
                 onPressed: onRetry,
                 tooltip: retryLabel,
               ),
@@ -110,7 +112,8 @@ class AppErrorState extends StatelessWidget {
               label: Text(retryLabel),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               ),
             ),
           ],
@@ -119,4 +122,3 @@ class AppErrorState extends StatelessWidget {
     );
   }
 }
-

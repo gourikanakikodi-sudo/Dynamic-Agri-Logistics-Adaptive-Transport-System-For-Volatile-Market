@@ -55,11 +55,11 @@ const getRecommendations = asyncHandler(async (req, res) => {
 
   const recommendations = await matchingService.matchVehicles(enrichedRequest, mode);
 
-  // Persist MULTIFACTOR results back to PostgreSQL
-  if (mode === 'MULTIFACTOR' && recommendations.length > 0) {
-    await TRRepo.updateById(requestId, {
-      status: REQUEST_STATUS.MATCHED,
-      matchingResults: recommendations.map((r) => ({
+  // Persist or clear MULTIFACTOR results atomically while the request remains matchable.
+  if (mode === 'MULTIFACTOR') {
+    const updated = await TRRepo.updateMatchingResults(
+      requestId,
+      recommendations.map((r) => ({
         vehicleId:      r.vehicleId?.toString ? r.vehicleId.toString() : r.vehicleId,
         providerId:     r.providerId?.toString ? r.providerId.toString() : r.providerId,
         overallScore:   r.overallScore,
@@ -67,10 +67,12 @@ const getRecommendations = asyncHandler(async (req, res) => {
         scoreBreakdown: r.scoreBreakdown || {},
         estimatedCost:  r.estimatedCost,
         reason:         r.reason,
-      })),
-    });
+      }))
+    );
+    if (!updated) {
+      throw new ApiError(HTTP_STATUS.CONFLICT, 'Request changed during matching. Retry after refreshing.');
+    }
   }
-
   res.status(HTTP_STATUS.OK).json(new ApiResponse(HTTP_STATUS.OK,
     `Matching completed (${mode} mode). ${recommendations.length} vehicle(s) found.`,
     { mode, requestId, totalCandidates: recommendations.length, recommendations }

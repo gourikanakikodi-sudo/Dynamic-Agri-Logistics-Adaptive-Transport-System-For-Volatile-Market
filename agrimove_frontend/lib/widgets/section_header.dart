@@ -45,10 +45,10 @@ class SectionHeader extends StatelessWidget {
                       Text(
                         title,
                         style: const TextStyle(
-                          fontSize: 17,
+                          fontSize: 21,
                           fontWeight: FontWeight.bold,
                           color: AppColors.textDark,
-                          letterSpacing: -0.2,
+                          letterSpacing: -0.65,
                         ),
                       ),
                       if (subtitle != null) ...[
@@ -56,7 +56,7 @@ class SectionHeader extends StatelessWidget {
                         Text(
                           subtitle!,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             color: AppColors.textMuted,
                           ),
                         ),
@@ -74,14 +74,16 @@ class SectionHeader extends StatelessWidget {
               onPressed: onAction,
               style: TextButton.styleFrom(
                 foregroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               icon: Icon(actionIcon ?? Icons.arrow_forward_rounded, size: 16),
               label: Text(
                 actionText!,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),
         ],
@@ -89,4 +91,3 @@ class SectionHeader extends StatelessWidget {
     );
   }
 }
-

@@ -22,7 +22,9 @@ void main() {
     );
   }
 
-  testWidgets('FarmerDashboard renders welcome header, KPI cards and navigation tabs', (tester) async {
+  testWidgets(
+      'FarmerDashboard renders welcome header, KPI cards and navigation tabs',
+      (tester) async {
     await tester.pumpWidget(createFarmerDashboardApp());
     await tester.pumpAndSettle();
 
@@ -41,7 +43,9 @@ void main() {
     expect(find.text('Est. Produce Portfolio'), findsOneWidget);
   });
 
-  testWidgets('FarmerDashboard allows switching between Produce, Freight and Bookings tabs', (tester) async {
+  testWidgets(
+      'FarmerDashboard allows switching between Produce, Freight and Bookings tabs',
+      (tester) async {
     await tester.pumpWidget(createFarmerDashboardApp());
     await tester.pumpAndSettle();
 
@@ -60,7 +64,8 @@ void main() {
     expect(find.text('Transport Booking History'), findsOneWidget);
   });
 
-  testWidgets('Tapping List New Crop opens produce listing modal dialog', (tester) async {
+  testWidgets('Tapping List New Crop opens produce listing modal dialog',
+      (tester) async {
     await tester.pumpWidget(createFarmerDashboardApp());
     await tester.pumpAndSettle();
 
@@ -72,7 +77,7 @@ void main() {
 
     // Verify dialog content
     expect(find.text('List New Crop Produce'), findsOneWidget);
-    expect(find.text('Crop Produce Variety *'), findsOneWidget);
+    expect(find.text('Crop from active catalogue *'), findsOneWidget);
     expect(find.text('Total Quantity *'), findsOneWidget);
     expect(find.text('Asking Price (₹/kg) *'), findsOneWidget);
     expect(find.text('Farm Location / Origin *'), findsOneWidget);
@@ -82,5 +87,42 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('List New Crop Produce'), findsNothing);
+  });
+
+  testWidgets('Farmer form dropdowns allow selecting every option',
+      (tester) async {
+    await tester.pumpWidget(createFarmerDashboardApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('List Produce'));
+    await tester.pumpAndSettle();
+
+    for (final unit in ['kg', 'quintal', 'ton']) {
+      final unitDropdown = find.byType(DropdownButtonFormField<String>).last;
+      await tester.ensureVisible(unitDropdown);
+      await tester.tap(unitDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(unit).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Request Freight'));
+    await tester.pumpAndSettle();
+
+    for (final vehicleType in [
+      '3-Ton Pickup Truck',
+      '10-Ton Refrigerated Truck',
+      '15-Ton Flatbed Truck',
+      '28-Ton Heavy Hauler',
+    ]) {
+      final vehicleDropdown = find.byType(DropdownButtonFormField<String>);
+      await tester.ensureVisible(vehicleDropdown);
+      await tester.tap(vehicleDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(vehicleType).last);
+      await tester.pumpAndSettle();
+    }
   });
 }

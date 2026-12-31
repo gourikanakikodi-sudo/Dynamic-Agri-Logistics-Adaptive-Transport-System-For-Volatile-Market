@@ -12,7 +12,7 @@
  *   router.get('/admin/users', authenticate, authorize('ADMIN'), controller.listUsers);
  *
  *   // Multiple roles (OR logic — any of these roles passes)
- *   router.post('/shipments', authenticate, authorize('FARMER', 'BUYER'), controller.create);
+ *   router.post('/shipments', authenticate, authorize('FARMER'), controller.create);
  *
  *   // Using role constants (recommended)
  *   const { ROLES } = require('../../constants/roles.constants');

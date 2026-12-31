@@ -1,3 +1,5 @@
+import 'app_stat_card.dart';
+import 'bento.dart';
 import 'package:flutter/material.dart';
 
 /// Responsive Breakpoint Tokens for AgriMove
@@ -37,7 +39,10 @@ class MaxContentWidth extends StatelessWidget {
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Padding(
-          padding: padding,
+          padding: MediaQuery.sizeOf(context).width < 600 &&
+                  padding == const EdgeInsets.symmetric(horizontal: 16)
+              ? EdgeInsets.zero
+              : padding,
           child: child,
         ),
       ),
@@ -98,6 +103,43 @@ class ResponsiveGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
+        if (children.isNotEmpty && children.every((e) => e is AppStatCard)) {
+          final n = children.length;
+          final narrow =
+              width < 310 || MediaQuery.textScalerOf(context).scale(14) > 20;
+          final count = narrow
+              ? 1
+              : width < 650
+                  ? 2
+                  : (n <= 5 && width >= n * 195 ? n : 3);
+          final rows = <Widget>[];
+          int i = 0;
+          while (i < n) {
+            final remaining = n - i;
+            final size = i == 0 && n.isOdd && count == 2
+                ? 1
+                : remaining < count
+                    ? remaining
+                    : count;
+            rows.add(IntrinsicHeight(
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                  for (int col = 0; col < size; col++) ...[
+                    if (col > 0) SizedBox(width: spacing),
+                    Expanded(child: children[i + col])
+                  ]
+                ])));
+            i += size;
+          }
+          return Entrance(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0) SizedBox(height: runSpacing),
+              row
+            ]
+          ]));
+        }
         int columns = mobileColumns ?? 1;
         if (width >= AppBreakpoints.tablet) {
           columns = desktopColumns ?? 3;
@@ -129,4 +171,3 @@ class ResponsiveGrid extends StatelessWidget {
     );
   }
 }
-

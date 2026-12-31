@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/user.dart';
 import '../models/crop.dart';
@@ -26,17 +25,47 @@ class ApiService {
         response, jsonDecode(response.body), 'Shipment update failed');
   }
 
-  // 10.0.2.2 for Android Emulator, localhost for local test or device IP
-  static String get baseUrl {
-    if (kIsWeb ||
-        defaultTargetPlatform == TargetPlatform.windows ||
-        defaultTargetPlatform == TargetPlatform.iOS) {
-      return 'http://127.0.0.1:5000/api/v1';
+  static const baseUrl = String.fromEnvironment('API_BASE_URL',
+      defaultValue: 'http://127.0.0.1:5000/api/v1');
+
+  static Future<List<Map<String, dynamic>>> records(
+      String token, String path) async {
+    final rows = <Map<String, dynamic>>[];
+    for (var page = 1;; page++) {
+      final suffix =
+          page == 1 ? '' : '${path.contains('?') ? '&' : '?'}page=$page';
+      final response = await http.get(Uri.parse('$baseUrl$path$suffix'),
+          headers: _headers(token));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      _checkSuccess(response, body, 'Could not load records');
+      rows.addAll(_list(body, const [
+        'users',
+        'bookings',
+        'trips',
+        'items',
+        'requests',
+        'quotations',
+        'invoices',
+        'logs',
+        'events',
+        'vehicles',
+        'drivers',
+        'rejections',
+      ]).cast<Map<String, dynamic>>());
+      final data = body['data'];
+      if (data is! Map || data['pagination']?['hasNextPage'] != true) break;
     }
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      return 'http://10.0.2.2:5000/api/v1';
-    }
-    return 'http://127.0.0.1:5000/api/v1';
+    return rows;
+  }
+
+  static Future<void> submit(
+      String? token, String path, Map<String, dynamic> fields,
+      {bool patch = false}) async {
+    final uri = Uri.parse('$baseUrl$path');
+    final response = await (patch ? http.patch : http.post)(uri,
+        headers: _headers(token), body: jsonEncode(fields));
+    _checkSuccess(
+        response, jsonDecode(response.body), 'Unable to save changes');
   }
 
   static String get serverUrl {
@@ -88,13 +117,23 @@ class ApiService {
     if (response.statusCode < 200 ||
         response.statusCode >= 300 ||
         body['success'] != true) {
-      throw Exception(body['message'] ?? fallback);
+      final serverMessage = body['message'];
+      if (serverMessage is String && serverMessage.isNotEmpty) {
+        throw Exception(serverMessage);
+      }
+      if (response.statusCode == 429) {
+        throw Exception('Too many attempts. Please wait before trying again.');
+      }
+      throw Exception(fallback);
     }
   }
 
   static String normalizePhone(String phone) {
     if (phone.trim().isEmpty) return '';
     String cleaned = phone.trim().replaceAll(RegExp(r'\D'), '');
+    if (cleaned.length == 14 && cleaned.startsWith('0091')) {
+      return '+91${cleaned.substring(4)}';
+    }
     if (cleaned.length == 12 && cleaned.startsWith('91')) {
       return '+$cleaned';
     }
@@ -142,6 +181,36 @@ class ApiService {
     });
   }
 
+  static Future<List<double>> resolveLocation(
+      String token, String address) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/transport-requests/resolve-location'),
+      headers: _headers(token),
+      body: jsonEncode({'address': address.trim()}),
+    );
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    _checkSuccess(response, body, 'Could not resolve location coordinates');
+    final location = _entity(body, const ['location']);
+    final raw =
+        location is Map<String, dynamic> ? location['coordinates'] : null;
+    if (raw is! List || raw.length != 2 || raw.any((value) => value is! num)) {
+      throw Exception('Location lookup did not return [longitude, latitude].');
+    }
+    final coordinates = raw.map((value) => (value as num).toDouble()).toList();
+    if (!_validCoordinates(coordinates)) {
+      throw Exception('Location lookup returned invalid coordinates.');
+    }
+    return coordinates;
+  }
+
+  static bool _validCoordinates(List<double> coordinates) =>
+      coordinates.length == 2 &&
+      coordinates.every((value) => value.isFinite) &&
+      coordinates[0] >= -180 &&
+      coordinates[0] <= 180 &&
+      coordinates[1] >= -90 &&
+      coordinates[1] <= 90;
+
   static Future<Map<String, dynamic>> login(
       String phone, String password) async {
     final normalized = normalizePhone(phone);
@@ -180,7 +249,7 @@ class ApiService {
         'phone': normalized,
         'email': email,
         'password': password,
-        'role': role == UserRole.receiver ? 'BUYER' : role.toShortString(),
+        'role': role.toShortString(),
       }),
     );
 
@@ -244,6 +313,42 @@ class ApiService {
     }).toList();
   }
 
+  static Future<Map<String, dynamic>?> findEligibleDriver(
+      String token, String phone) async {
+    final uri = Uri.parse('$baseUrl/drivers/eligible')
+        .replace(queryParameters: {'phone': normalizePhone(phone)});
+    final response = await http.get(uri, headers: _headers(token));
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    _checkSuccess(response, body, 'Could not search Driver accounts');
+    final result = _entity(body, const ['driver']);
+    return result is Map<String, dynamic> ? result : null;
+  }
+
+  static Future<List<Map<String, dynamic>>> getMyProviderInvitations(
+      String token) async {
+    final response = await http.get(
+      Uri.parse('$baseUrl/drivers/me/provider-invitations'),
+      headers: _headers(token),
+    );
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    _checkSuccess(response, body, 'Could not load provider invitations');
+    return _list(body, const ['invitations']).cast<Map<String, dynamic>>();
+  }
+
+  static Future<void> respondToProviderInvitation(
+      String token, String invitationId,
+      {required bool accept}) async {
+    final action = accept ? 'accept' : 'decline';
+    final response = await http.post(
+      Uri.parse(
+          '$baseUrl/drivers/me/provider-invitations/$invitationId/$action'),
+      headers: _headers(token),
+      body: jsonEncode(const <String, dynamic>{}),
+    );
+    _checkSuccess(response, jsonDecode(response.body) as Map<String, dynamic>,
+        'Could not respond to provider invitation');
+  }
+
   static Future<List<DriverVehicle>> getMyProviderVehicles(String token) async {
     final response = await http.get(
       Uri.parse('$baseUrl/providers/me/vehicles'),
@@ -271,17 +376,7 @@ class ApiService {
   }
 
   static Future<List<User>> getUsers(String token) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/users'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      final List list = _list(body, const ['users', 'items']);
-      return list.map((e) => User.fromJson(e)).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load users');
+    return (await records(token, '/users')).map(User.fromJson).toList();
   }
 
   static Future<List<CropListing>> getCrops(String token,
@@ -304,6 +399,20 @@ class ApiService {
       return list.map((e) => CropListing.fromJson(e)).toList();
     }
     throw Exception(body['message'] ?? 'Failed to load crop listings');
+  }
+
+  static Future<List<Map<String, dynamic>>> getActiveCropCatalogue(
+      String token) async {
+    final response = await http.get(
+      Uri.parse('$baseUrl/crops?isActive=true&limit=100&sort=name&order=asc'),
+      headers: _headers(token),
+    );
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    _checkSuccess(response, body, 'Failed to load crop catalogue');
+    return _list(body, const ['data', 'crops'])
+        .whereType<Map<String, dynamic>>()
+        .where((crop) => crop['isActive'] == true)
+        .toList();
   }
 
   static Future<CropListing> createCrop(
@@ -355,6 +464,7 @@ class ApiService {
     bool includeStatus = false,
   }) =>
       {
+        if (data['cropId'] != null) 'cropId': data['cropId'],
         'cropType': data['cropType'] ?? data['name'],
         'quantityKg': data['quantityKg'] ?? data['quantity'],
         'unit': data['unit'] ?? 'kg',
@@ -374,29 +484,44 @@ class ApiService {
       query = '?status=$status';
     }
 
-    final response = await http.get(
-      Uri.parse('$baseUrl/bookings$query'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      final List list = _list(body, const ['bookings', 'items']);
-      return list.map((e) => TransportBooking.fromJson(e)).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load bookings');
+    return (await records(token, '/bookings$query'))
+        .map(TransportBooking.fromJson)
+        .toList();
   }
 
-  static Future<TransportBooking> createBooking(
-      String token, Map<String, dynamic> bookingData) async {
-    final cropId = bookingData['cropId'];
+  static Future<List<TransportBooking>> getFarmerTransportRequests(
+      String token) async {
+    final requests = await records(token, '/transport-requests');
+    return requests
+        .map((request) => TransportBooking.fromRequestJson(request))
+        .toList();
+  }
+
+  static Future<List<Map<String, dynamic>>> getRequestQuotations(
+          String token, String requestId) =>
+      records(token, '/transport-requests/$requestId/quotations');
+
+  static Future<void> updateQuotationStatus(
+      String token, String id, String status) async {
+    await submit(token, '/quotations/$id/status', {'status': status},
+        patch: true);
+  }
+
+  static Future<void> cancelTransportRequest(
+      String token, String id, String reason) async {
+    await submit(token, '/transport-requests/$id/cancel', {'reason': reason});
+  }
+
+  static Future<Map<String, dynamic>> submitTransportRequest(
+      String token, Map<String, dynamic> requestData) async {
+    final cropId = requestData['cropId'];
     if (cropId is! String || cropId.isEmpty) {
       throw Exception(
-          'This crop is not linked to the active crop catalogue and cannot be booked.');
+          'This crop is not linked to the active crop catalogue and cannot be submitted.');
     }
 
     final vehicleLabel =
-        (bookingData['requiredVehicleType'] as String? ?? '').toLowerCase();
+        (requestData['requiredVehicleType'] as String? ?? '').toLowerCase();
     final preferredVehicleType = vehicleLabel.contains('refrigerated')
         ? 'REFRIGERATED_TRUCK'
         : vehicleLabel.contains('pickup') || vehicleLabel.contains('3-ton')
@@ -404,33 +529,59 @@ class ApiService {
             : vehicleLabel.contains('heavy') || vehicleLabel.contains('28-ton')
                 ? 'CONTAINER_TRUCK'
                 : 'TRUCK';
-    final quantityKg = (bookingData['estimatedWeight'] as num?)?.toDouble();
+    final quantityKg = (requestData['estimatedWeight'] as num?)?.toDouble();
     if (quantityKg == null || quantityKg <= 0) {
       throw Exception('A positive cargo weight is required.');
     }
+    final pickupCoordinates =
+        _bookingCoordinates(requestData['pickupCoordinates']);
+    final destinationCoordinates =
+        _bookingCoordinates(requestData['destinationCoordinates']);
     final now = DateTime.now();
     final deadline =
-        DateTime.tryParse(bookingData['targetDeliveryDate'] as String? ?? '');
+        DateTime.tryParse(requestData['targetDeliveryDate'] as String? ?? '');
     if (deadline == null || !deadline.isAfter(now)) {
       throw Exception('Select a delivery deadline in the future.');
     }
+
+    // Recalculate from the exact coordinates and cargo submitted below so the
+    // displayed Farmer estimate and the Agent's later quotation share the same
+    // adaptive tariff inputs. Do not persist this as budgetMax: it is a fare,
+    // not a Farmer-set spending limit.
+    final quote = await estimateTransportCost(token, {
+      'quantityTonnes': quantityKg / 1000,
+      'preferredVehicleType': preferredVehicleType,
+      'pickupLocation': {
+        'address': requestData['pickupLocation'],
+        'coordinates': pickupCoordinates,
+      },
+      'destination': {
+        'address': requestData['destinationLocation'],
+        'coordinates': destinationCoordinates,
+      },
+    });
 
     final requestResponse = await http.post(
       Uri.parse('$baseUrl/transport-requests'),
       headers: _headers(token),
       body: jsonEncode({
         'cropId': cropId,
+        if (requestData['cropListingId'] != null)
+          'cropListingId': requestData['cropListingId'],
         'quantityTonnes': quantityKg / 1000,
         'unit': 'TONNE',
-        'pickupLocation': {'address': bookingData['pickupLocation']},
-        'destination': {'address': bookingData['destinationLocation']},
+        'pickupLocation': {
+          'address': requestData['pickupLocation'],
+          'coordinates': pickupCoordinates,
+        },
+        'destination': {
+          'address': requestData['destinationLocation'],
+          'coordinates': destinationCoordinates,
+        },
         'requestedPickupTime':
             now.add(const Duration(minutes: 30)).toIso8601String(),
         'deliveryDeadline': deadline.toIso8601String(),
         'preferredVehicleType': preferredVehicleType,
-        if (bookingData['estimatedPrice'] is num &&
-            (bookingData['estimatedPrice'] as num) > 0)
-          'budgetMax': bookingData['estimatedPrice'],
       }),
     );
     final requestBody =
@@ -451,43 +602,30 @@ class ApiService {
     final submitBody = jsonDecode(submitResponse.body) as Map<String, dynamic>;
     _checkSuccess(
         submitResponse, submitBody, 'Failed to submit transport request');
+    final submitted = _entity(submitBody, const ['request']);
+    return {
+      'request': submitted is Map<String, dynamic> ? submitted : request,
+      'fare': quote,
+      'requestId': requestId,
+    };
+  }
 
-    final matchResponse = await http.get(
-      Uri.parse('$baseUrl/matching/requests/$requestId?mode=MULTIFACTOR'),
-      headers: _headers(token),
-    );
-    final matchBody = jsonDecode(matchResponse.body) as Map<String, dynamic>;
-    _checkSuccess(
-        matchResponse, matchBody, 'No transport matches are available');
-    final matches = _entity(matchBody, const ['recommendations']);
-    if (matches is! List || matches.isEmpty) {
-      throw Exception('No transport providers matched this request yet.');
+  static List<double> _bookingCoordinates(dynamic raw) {
+    if (raw is! List || raw.length != 2 || raw.any((value) => value is! num)) {
+      throw Exception(
+          'Resolve pickup and destination coordinates before submitting.');
     }
-    final recommendation = matches.first as Map<String, dynamic>;
-    final matchedVehicle = recommendation['vehicleId'];
-    final vehicleId = matchedVehicle is Map<String, dynamic>
-        ? (matchedVehicle['id'] ?? matchedVehicle['_id'])
-        : matchedVehicle;
-    if (vehicleId is! String || vehicleId.isEmpty) {
-      throw Exception('The transport match did not contain a vehicle.');
+    final coordinates = raw.map((value) => (value as num).toDouble()).toList();
+    if (!_validCoordinates(coordinates)) {
+      throw Exception(
+          'Location coordinates are invalid. Use [longitude, latitude].');
     }
-
-    final response = await http.post(
-      Uri.parse('$baseUrl/bookings'),
-      headers: _headers(token),
-      body: jsonEncode({
-        'requestId': requestId,
-        'vehicleId': vehicleId,
-        'matchingMode': 'MULTIFACTOR',
-      }),
-    );
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
-    _checkSuccess(response, body, 'Failed to create transport booking');
-    return TransportBooking.fromJson(_entity(body, const ['booking']));
+    return coordinates;
   }
 
   static Future<double> estimateTransportCost(
-      String token, Map<String, dynamic> data) async {
+      String token, Map<String, dynamic> data,
+      {void Function(Map<String, dynamic>)? onQuote}) async {
     final response = await http.post(
       Uri.parse('$baseUrl/transport-requests/quote'),
       headers: _headers(token),
@@ -498,6 +636,7 @@ class ApiService {
     if (response.statusCode == 200 && body['success'] == true) {
       final quote = _entity(body, const ['quote']);
       if (quote is Map<String, dynamic>) {
+        onQuote?.call(quote);
         final price = quote['totalFare'];
         if (price is num) return price.toDouble();
       }
@@ -549,31 +688,15 @@ class ApiService {
   }
 
   static Future<List<TripAssignment>> getTrips(String token) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/trips'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      final List list = _list(body, const ['trips', 'items']);
-      return list.map((e) => TripAssignment.fromJson(e)).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load trips');
+    return (await records(token, '/trips'))
+        .map(TripAssignment.fromJson)
+        .toList();
   }
 
   static Future<List<TripAssignment>> getAssignedTrips(String token) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/trips'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      final List list = _list(body, const ['trips', 'items']);
-      return list.map((e) => TripAssignment.fromJson(e)).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load assigned trips');
+    return (await records(token, '/trips'))
+        .map(TripAssignment.fromJson)
+        .toList();
   }
 
   static Future<TripAssignment> getTripDetail(String token, String id) async {
@@ -607,6 +730,8 @@ class ApiService {
     double? longitude,
     double? speed,
     String? notes,
+    double? deliveredQuantityKg,
+    String? proofUrl,
   }) async {
     const tripStatuses = <String, String>{
       'EN_ROUTE_PICKUP': 'ACCEPTED',
@@ -619,7 +744,7 @@ class ApiService {
       'COMPLETED': 'DELIVERED',
     };
     const trackingEvents = <String, String>{
-      'EN_ROUTE_PICKUP': 'EN_ROUTE',
+      // Agent dispatch already records EN_ROUTE.
       'AT_PICKUP': 'AT_PICKUP',
       'PICKED_UP': 'PICKED_UP',
       'IN_TRANSIT': 'IN_TRANSIT',
@@ -632,8 +757,6 @@ class ApiService {
       throw Exception('Unsupported trip status: $status');
     }
 
-    final existingTrip = await getTripDetail(token, id);
-    if (existingTrip.status == status.toUpperCase()) return existingTrip;
     final trackingEvent = trackingEvents[status.toUpperCase()];
     final location = locationName?.trim();
     final eventNotes = [
@@ -641,16 +764,15 @@ class ApiService {
       if (notes != null && notes.trim().isNotEmpty) notes.trim(),
     ].join('\n');
 
-    if (trackingEvent == 'DELIVERED') {
-      await _createTrackingEvent(token, id, 'DELIVERED', location, eventNotes);
-    }
-
     final response = await http.patch(
       Uri.parse('$baseUrl/trips/$id/status'),
       headers: _headers(token),
       body: jsonEncode({
         'status': canonicalStatus,
         'workflowStage': status.toUpperCase(),
+        if (deliveredQuantityKg != null)
+          'deliveredQuantityKg': deliveredQuantityKg,
+        if (proofUrl != null) 'proofUrl': proofUrl,
         if (notes != null) 'notes': notes,
       }),
     );
@@ -694,8 +816,9 @@ class ApiService {
   static Future<DeliveryStatusLog> sendTrackingLog(
     String token,
     String id, {
-    required double latitude,
-    required double longitude,
+    double? latitude,
+    double? longitude,
+    bool incident = false,
     double? speed,
     String? locationName,
     String? notes,
@@ -706,11 +829,11 @@ class ApiService {
       body: jsonEncode({
         'tripId': id,
         'location': {
-          'latitude': latitude,
-          'longitude': longitude,
+          if (latitude != null) 'latitude': latitude,
+          if (longitude != null) 'longitude': longitude,
           if (locationName != null) 'address': locationName,
         },
-        'eventType': 'LOCATION_UPDATE',
+        'eventType': incident ? 'EXCEPTION' : 'LOCATION_UPDATE',
         'occurredAt': DateTime.now().toIso8601String(),
         if (notes != null) 'notes': notes,
       }),
@@ -743,93 +866,11 @@ class ApiService {
     throw Exception(body['message'] ?? 'Failed to load tracking events');
   }
 
-  static Future<List<Map<String, dynamic>>> getIncomingDeliveries(
-      String token) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/trips'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      return _list(body, const ['trips', 'items']).map((item) {
-        final trip = item as Map<String, dynamic>;
-        final request = trip['requestId'] is Map<String, dynamic>
-            ? trip['requestId'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final pickup = request['pickupLocation'] is Map<String, dynamic>
-            ? request['pickupLocation'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final destination = request['destination'] is Map<String, dynamic>
-            ? request['destination'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final driver = trip['driverId'] is Map<String, dynamic>
-            ? trip['driverId'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final vehicle = trip['vehicleId'] is Map<String, dynamic>
-            ? trip['vehicleId'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final booking = trip['bookingId'] is Map<String, dynamic>
-            ? trip['bookingId'] as Map<String, dynamic>
-            : <String, dynamic>{};
-        final tonnes = (request['quantityTonnes'] as num?)?.toDouble() ?? 0;
-        return {
-          ...trip,
-          'tripId': trip['id'] ?? trip['_id'],
-          'bookingId': booking['id'] ?? booking['_id'] ?? trip['bookingId'],
-          'cropName': request['cropName'],
-          'totalWeightKg': tonnes * 1000,
-          'origin': pickup['address'],
-          'destination': destination['address'],
-          'driverName': driver['fullName'],
-          'driverPhone': driver['phone'],
-          'vehiclePlate': vehicle['registrationNumber'],
-          'vehicleType': vehicle['vehicleType'],
-          'assignedAt': trip['acceptedAt'] ?? trip['createdAt'],
-          if (trip['status'] == 'DELIVERED') 'status': 'ARRIVED',
-        };
-      }).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load incoming deliveries');
-  }
-
-  static Future<Map<String, dynamic>> confirmDelivery(
-    String token,
-    String id, {
-    required double receivedQuantity,
-    required String conditionRating,
-    String? issueNotes,
-  }) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/trips/$id/confirm-delivery'),
-      headers: _headers(token),
-      body: jsonEncode({
-        'notes': 'Received: $receivedQuantity kg; condition: $conditionRating'
-            '${issueNotes != null && issueNotes.isNotEmpty ? '; issue: $issueNotes' : ''}',
-      }),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      return _entity(body, const ['trip']);
-    } else {
-      throw Exception(body['message'] ?? 'Failed to confirm delivery');
-    }
-  }
-
   static Future<List<DeliveryConfirmation>> getDeliveryHistory(
       String token) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/trips?status=DELIVERED'),
-      headers: _headers(token),
-    );
-
-    final body = jsonDecode(response.body);
-    if (response.statusCode == 200 && body['success'] == true) {
-      final List list = _list(body, const ['trips', 'items']);
-      return list.map((e) => DeliveryConfirmation.fromJson(e)).toList();
-    }
-    throw Exception(body['message'] ?? 'Failed to load delivery history');
+    return (await records(token, '/trips?status=DELIVERED'))
+        .map(DeliveryConfirmation.fromJson)
+        .toList();
   }
 
   static Future<List<DriverVehicle>> getVehicles(String token) async {

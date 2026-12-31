@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 /**
  * Review Model
  *
- * A Review is submitted by a Farmer/Buyer after a trip is DELIVERED.
+ * A Review is submitted by a Farmer after a trip is DELIVERED.
  * One review per trip per reviewer.
  *
  * Target can be:

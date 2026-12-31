@@ -17,13 +17,23 @@ const zCoord = z.object({
   state:       z.string().trim().min(1).max(100).optional(),
   coordinates: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]).optional(),
 });
+const zResolvedCoord = zCoord.extend({
+  coordinates: z.tuple([
+    z.number().finite().min(-180).max(180),
+    z.number().finite().min(-90).max(90),
+  ]),
+});
+const resolveLocationSchema = z.object({
+  address: z.string().trim().min(1).max(300),
+}).strict();
 
 const requestBodyShape = z.object({
   cropId:              zUUID,
-  quantityTonnes:      z.coerce.number().min(0.1).max(1000),
+  cropListingId:       zUUID.optional(),
+  quantityTonnes:      z.coerce.number().finite().positive().max(1000000),
   unit:                z.enum(['TONNE', 'KG', 'QUINTAL']).default('TONNE'),
-  pickupLocation:      zCoord,
-  destination:         zCoord,
+  pickupLocation:      zResolvedCoord,
+  destination:         zResolvedCoord,
   requestedPickupTime: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date'),
   deliveryDeadline:    z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date'),
   preferredVehicleType:z.enum(ALL_VEHICLE_TYPES).optional(),
@@ -32,14 +42,49 @@ const requestBodyShape = z.object({
   notes:               z.string().trim().max(1000).optional(),
 }).strict();
 
-// Create requires the deadline > pickup cross-field check
-const createRequestSchema = requestBodyShape.refine(
-  (d) => new Date(d.deliveryDeadline) > new Date(d.requestedPickupTime),
-  { message: 'Delivery deadline must be after pickup time', path: ['deliveryDeadline'] }
-);
+const unitDivisors = Object.freeze({ TONNE: 1, KG: 1000, QUINTAL: 10 });
+const normalizeRequestQuantity = (data) => {
+  if (data.quantityTonnes === undefined) {
+    const fields = { ...data };
+    delete fields.unit;
+    return fields;
+  }
+  const unit = data.unit || 'TONNE';
+  return {
+    ...data,
+    quantityTonnes: data.quantityTonnes / unitDivisors[unit],
+    unit: 'TONNE',
+  };
+};
+const validateCanonicalQuantity = (data, ctx) => {
+  if (data.quantityTonnes === undefined) {return;}
+  if (data.quantityTonnes < 0.1 || data.quantityTonnes > 1000) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['quantityTonnes'],
+      message: 'Quantity must be between 0.1 and 1000 tonnes after unit conversion.',
+    });
+  }
+};
 
-// Update makes all fields optional — .partial() must be called on the base shape, not a ZodEffects
-const updateRequestSchema = requestBodyShape.partial();
+// Normalize user-entered KG, quintal, and tonne values to database tonnes exactly once.
+const createRequestSchema = requestBodyShape
+  .transform(normalizeRequestQuantity)
+  .superRefine((data, ctx) => {
+    validateCanonicalQuantity(data, ctx);
+    if (new Date(data.deliveryDeadline) <= new Date(data.requestedPickupTime)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['deliveryDeadline'],
+        message: 'Delivery deadline must be after pickup time',
+      });
+    }
+  });
+
+// A quantity update is normalized using its unit; a unit-only update cannot reinterpret stored tonnes.
+const updateRequestSchema = requestBodyShape.partial()
+  .transform(normalizeRequestQuantity)
+  .superRefine(validateCanonicalQuantity);
 
 const listRequestsQuerySchema = zPaginationQuery.extend({
   status:    z.enum(ALL_REQUEST_STATUSES).optional(),
@@ -51,9 +96,15 @@ const cancelRequestSchema = z.object({
   reason: z.string().trim().max(300).optional(),
 }).strict();
 
+const rejectProviderRequestSchema = z.object({
+  reason: z.string().trim().max(300).optional().default(''),
+}).strict();
+
 module.exports = {
   createRequestSchema,
+  resolveLocationSchema,
   updateRequestSchema,
   listRequestsQuerySchema,
   cancelRequestSchema,
+  rejectProviderRequestSchema,
 };

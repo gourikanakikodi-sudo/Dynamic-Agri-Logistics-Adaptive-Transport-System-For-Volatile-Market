@@ -13,7 +13,7 @@ const { pgPool } = require('../../config/postgres');
 
 const COLS = `
   id, booking_id, request_id, vehicle_id, driver_id, provider_id, farmer_id,
-  status, workflow_stage,
+  status, workflow_stage, delivered_quantity_kg,
   accepted_at, started_at, delivered_at, cancelled_at,
   cancellation_reason, delivery_notes, proof_document_url,
   delivery_confirmed_by, delivery_confirmed_at,
@@ -45,6 +45,7 @@ const rowToTrip = (row, bookingRow, vehicleRow, driverRow, farmerRow, providerRo
     deliveryNotes:      row.delivery_notes,
     proofDocumentUrl:   row.proof_document_url,
     deliveryConfirmation: {
+      deliveredQuantityKg: row.delivered_quantity_kg == null ? null : Number(row.delivered_quantity_kg),
       confirmedBy:  row.delivery_confirmed_by,
       confirmedAt:  row.delivery_confirmed_at,
       notes:        row.delivery_confirmation_notes || '',
@@ -242,7 +243,7 @@ const list = async ({
   const sortCol = ['created_at','updated_at','status'].includes(sort) ? sort : 'created_at';
   const sortDir = order === 'asc' ? 'ASC' : 'DESC';
 
-  const dataQ  = `SELECT ${COLS} FROM trips ${where} ORDER BY ${sortCol} ${sortDir} LIMIT $${pi} OFFSET $${pi+1}`;
+  const dataQ  = `SELECT ${COLS} FROM trips ${where} ORDER BY ${sortCol} ${sortDir}, id LIMIT $${pi} OFFSET $${pi+1}`;
   const countQ = `SELECT COUNT(*) FROM trips ${where}`;
 
   const [dataRes, countRes] = await Promise.all([

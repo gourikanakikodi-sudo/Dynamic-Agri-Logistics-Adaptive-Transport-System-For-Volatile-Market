@@ -108,7 +108,7 @@ async function main() {
   }
 
   let adminToken, lpToken, farmerToken, driverToken;
-  let driverUserId;
+  let driverUserId, driverId;
 
   try {
     adminToken  = await login(ADMIN_EMAIL,  ADMIN_PASSWORD);
@@ -309,7 +309,7 @@ async function main() {
       licenseExpiry: new Date(Date.now() + 365*24*3600*1000).toISOString(),
     }, lpToken);
     d1.status === 201 ? pass('POST /drivers → 201') : fail('POST /drivers', `${d1.status} ${d1.body?.message}`);
-    const driverId = d1.body?.data?.driver?._id;
+    driverId = d1.body?.data?.driver?._id;
     driverId ? pass(`driver._id present (${(driverId||'').slice(0,8)}...)`) : fail('driver._id missing');
 
     if (driverId) {
@@ -550,7 +550,7 @@ async function main() {
           bk3.status === 200 ? pass('POST booking/confirm → CONFIRMED') : fail('POST booking/confirm', `${bk3.status} ${bk3.body?.message}`);
 
           // ── Trip ───────────────────────────────────────────────────────
-          const tp1 = await apiReq('POST', `/trips/from-booking/${bookingId}`, {}, lpToken);
+          const tp1 = await apiReq('POST', `/trips/from-booking/${bookingId}`, { driverId }, lpToken);
           tp1.status === 201 ? pass('POST /trips/from-booking → 201') : fail('POST /trips/from-booking', `${tp1.status} ${tp1.body?.message}`);
           tripId = tp1.body?.data?.trip?._id;
           tripId ? pass(`trip._id present (${(tripId||'').slice(0,8)}...)`) : fail('trip._id missing');
@@ -568,23 +568,23 @@ async function main() {
             const tp3 = await apiReq('GET', '/trips', null, farmerToken);
             tp3.status === 200 ? pass('GET /trips (farmer) → 200') : fail('GET /trips', `${tp3.status}`);
 
-            // Driver accepts → IN_PROGRESS → DELIVERED
-            const tp4 = await apiReq('PATCH', `/trips/${tripId}/status`, { status: 'ACCEPTED' }, lpToken);
-            tp4.status === 200 ? pass('trip ACCEPTED') : fail('trip ACCEPT', `${tp4.status} ${tp4.body?.message}`);
-
-            const tp5 = await apiReq('PATCH', `/trips/${tripId}/status`, { status: 'IN_PROGRESS' }, lpToken);
-            tp5.status === 200 ? pass('trip IN_PROGRESS') : fail('trip IN_PROGRESS', `${tp5.status}`);
-
-            const tp6 = await apiReq('PATCH', `/trips/${tripId}/status`, { status: 'DELIVERED' }, lpToken);
-            tp6.status === 200 ? pass('trip DELIVERED') : fail('trip DELIVERED', `${tp6.status}`);
+            for (const [workflowStage,status] of Object.entries(
+              { EN_ROUTE_PICKUP:'ACCEPTED', AT_PICKUP:'ACCEPTED', PICKED_UP:'ACCEPTED',
+                IN_TRANSIT:'IN_PROGRESS', ARRIVED:'IN_PROGRESS', AT_DELIVERY:'IN_PROGRESS', DELIVERED:'DELIVERED' }
+            )) {
+              const payload = {status,workflowStage};
+              if(status==='DELIVERED') Object.assign(payload,{deliveredQuantityKg:5000,proofUrl:'https://example.org/proof'});
+              const step = await apiReq('PATCH', `/trips/${tripId}/status`, payload, driverToken);
+              step.status===200 ? pass(workflowStage) : fail(workflowStage,step.body?.message);
+            }
 
             // TR should now be DELIVERED
             const tr8 = await apiReq('GET', `/transport-requests/${trId}`, null, farmerToken);
             tr8.body?.data?.request?.status === 'DELIVERED' ? pass('TR status = DELIVERED at end of lifecycle') : fail('TR status at end', tr8.body?.data?.request?.status);
 
-            // Farmer confirms delivery
-            const tp7 = await apiReq('POST', `/trips/${tripId}/confirm-delivery`, { notes: 'Goods received' }, farmerToken);
-            tp7.status === 200 ? pass('confirm-delivery → 200') : fail('confirm-delivery', `${tp7.status} ${tp7.body?.message}`);
+            const proof = await apiReq('GET', `/trips/${tripId}`, null, farmerToken);
+            proof.body?.data?.trip?.deliveryConfirmation?.isConfirmed
+              ? pass('Driver proof recorded') : fail('Missing delivery proof');
           }
         }
       }

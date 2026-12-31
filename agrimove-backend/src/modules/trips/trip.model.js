@@ -55,7 +55,7 @@ const tripSchema = new mongoose.Schema(
     deliveryNotes:    { type: String, trim: true, maxlength: 500 },
     proofDocumentUrl: { type: String },
 
-    // Formal delivery confirmation — filled by the farmer/receiver after driver marks DELIVERED
+    // Formal delivery confirmation — recorded by the assigned driver at handover
     deliveryConfirmation: {
       confirmedBy:   { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
       confirmedAt:   { type: Date },

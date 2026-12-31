@@ -171,3 +171,47 @@ verify-output.txt
 
 # Backup directories (project-wide)
 **/backups/
+
+# AgriMove local credentials, signing material and database exports
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.key
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist
+**/service-account*.json
+**/serviceAccount*.json
+**/*firebase-adminsdk*.json
+**/demo_credentials.json
+**/DEMO_ACCOUNTS.md
+*.dump
+*.backup
+*.sql.gz
+/agrimove-backend/dumps/
+/agrimove-backend/*.sql
+!/agrimove-backend/src/db/migrations/*.sql
+
+# Flutter tooling, local editors and test output
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+*.iml
+**/.vscode/
+**/.cxx/
+**/.kotlin/
+**/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+/agrimove_frontend/windows/flutter/generated_plugin_registrant.*
+/agrimove_frontend/windows/flutter/generated_plugins.cmake
+/agrimove-backend/*-output.txt
+/agrimove-backend/structure.txt
+/agrimove-backend/agrimove-ops-test.json
+.DS_Store
+Thumbs.db
+
+# Local nested checkout and stray shell output, retained outside the release
+/Dynamic-Agri-Logistics-Adaptive-Transport-System-For-Volatile-Market/
+/{console.error('CONNECT_FAIL'

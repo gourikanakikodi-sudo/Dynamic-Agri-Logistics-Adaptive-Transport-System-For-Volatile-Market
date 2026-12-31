@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import '../widgets/shipment_map.dart';
 import 'package:provider/provider.dart';
 import '../models/trip.dart';
 import '../services/api_service.dart';
@@ -23,11 +22,6 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   late TripAssignment _currentTrip;
   List<DeliveryStatusLog> _logs = [];
   bool _isLoading = false;
-
-  // Static Karnataka corridor fallback for route visualization (not live GPS)
-  final LatLng _pickupCoord = const LatLng(16.4000, 74.7500);
-  final LatLng _destCoord = const LatLng(12.9716, 77.5946);
-  final LatLng _midCoord = const LatLng(14.4644, 75.9218);
 
   // Backend-supported status sequence (matches TripStatus enum order)
   final List<String> _statusSequence = [
@@ -135,6 +129,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   Future<void> _showStatusUpdateDialog(String targetStatus) async {
+    final delivery = targetStatus == 'DELIVERED';
+    final form = GlobalKey<FormState>();
+    final proof = TextEditingController();
+    final quantity = TextEditingController();
     final defaultLocation = _defaultLocationFor(targetStatus);
     final locationController = TextEditingController(text: defaultLocation);
     final notesController = TextEditingController();
@@ -158,61 +156,91 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           ],
         ),
         content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.accentSage,
-                  borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.arrow_forward_rounded,
-                        size: 16, color: AppColors.primaryGreen),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'New status: ${targetStatus.replaceAll("_", " ")}',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.primaryGreen,
-                        ),
-                      ),
+          child: Form(
+              key: form,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.accentSage,
+                      borderRadius:
+                          BorderRadius.circular(AppDimensions.radiusMd),
                     ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.arrow_forward_rounded,
+                            size: 16, color: AppColors.primaryGreen),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'New status: ${targetStatus.replaceAll("_", " ")}',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.primaryGreen,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'This will be permanently recorded in the delivery tracking log.',
+                    style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: locationController,
+                    decoration: const InputDecoration(
+                      labelText: 'Current Location / Checkpoint *',
+                      prefixIcon: Icon(Icons.pin_drop_rounded,
+                          color: AppColors.primaryGreen),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (delivery) ...[
+                    TextFormField(
+                        controller: quantity,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        decoration: const InputDecoration(
+                            labelText: 'Delivered quantity (kg) *'),
+                        validator: (text) {
+                          final kg = double.tryParse(text ?? '');
+                          return kg != null && kg.isFinite && kg > 0
+                              ? null
+                              : 'Enter a positive weight';
+                        }),
+                    TextFormField(
+                        controller: proof,
+                        decoration: const InputDecoration(
+                            labelText: 'Proof of delivery URL *'),
+                        keyboardType: TextInputType.url,
+                        validator: (text) {
+                          final uri = Uri.tryParse(text?.trim() ?? '');
+                          return uri != null &&
+                                  uri.host.isNotEmpty &&
+                                  ['https', 'http'].contains(uri.scheme)
+                              ? null
+                              : 'Enter a link to the signed receipt or photo';
+                        }),
                   ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'This will be permanently recorded in the delivery tracking log.',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: locationController,
-                decoration: const InputDecoration(
-                  labelText: 'Current Location / Checkpoint *',
-                  prefixIcon: Icon(Icons.pin_drop_rounded,
-                      color: AppColors.primaryGreen),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: notesController,
-                decoration: const InputDecoration(
-                  labelText: 'Driver Notes (optional)',
-                  hintText: 'e.g. Cargo sealed, loaded 50 bags',
-                  prefixIcon:
-                      Icon(Icons.notes_rounded, color: AppColors.textMuted),
-                ),
-                maxLines: 2,
-              ),
-            ],
-          ),
+                  TextFormField(
+                    controller: notesController,
+                    decoration: const InputDecoration(
+                      labelText: 'Driver Notes (optional)',
+                      hintText: 'e.g. Cargo sealed, loaded 50 bags',
+                      prefixIcon:
+                          Icon(Icons.notes_rounded, color: AppColors.textMuted),
+                    ),
+                    maxLines: 2,
+                  ),
+                ],
+              )),
         ),
         actions: [
           TextButton(
@@ -220,7 +248,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(ctx, true);
+            },
             style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primaryGreen),
             child: const Text('Confirm Update'),
@@ -236,11 +266,13 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await ApiService.updateTripStatus(
+      final updated = await ApiService.updateTripStatus(
         auth.token!,
         _currentTrip.id,
         targetStatus,
         locationName: locationController.text.trim(),
+        deliveredQuantityKg: delivery ? double.parse(quantity.text) : null,
+        proofUrl: delivery ? proof.text.trim() : null,
         notes: notesController.text.trim().isNotEmpty
             ? notesController.text.trim()
             : 'Driver updated status to ${targetStatus.replaceAll("_", " ")}',
@@ -255,7 +287,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             behavior: SnackBarBehavior.floating,
           ),
         );
-        _refreshTripDetails();
+        setState(() {
+          _currentTrip = updated;
+          _logs = updated.deliveryStatusLogs;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -297,6 +332,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   Future<void> _showAddCheckpointDialog() async {
+    final latitude = TextEditingController();
+    final longitude = TextEditingController();
+    String kind = 'Checkpoint';
     final locationController = TextEditingController();
     final notesController = TextEditingController();
 
@@ -313,12 +351,13 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
           ],
         ),
-        content: Column(
+        content: SingleChildScrollView(
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Record a transit checkpoint for farmer and receiver visibility.',
+              'Record a transit checkpoint for shipment tracking.',
               style: TextStyle(fontSize: 13, color: AppColors.textMuted),
             ),
             const SizedBox(height: 14),
@@ -331,6 +370,21 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     Icon(Icons.pin_drop_rounded, color: AppColors.primaryGreen),
               ),
             ),
+            DropdownButtonFormField<String>(
+                initialValue: kind,
+                items: [
+                  for (final value in ['Checkpoint', 'Breakdown', 'Delay'])
+                    DropdownMenuItem(value: value, child: Text(value))
+                ],
+                onChanged: (v) => kind = v!),
+            TextField(
+                controller: latitude,
+                decoration:
+                    const InputDecoration(labelText: 'Latitude (optional)')),
+            TextField(
+                controller: longitude,
+                decoration:
+                    const InputDecoration(labelText: 'Longitude (optional)')),
             const SizedBox(height: 12),
             TextFormField(
               controller: notesController,
@@ -343,7 +397,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               maxLines: 2,
             ),
           ],
-        ),
+        )),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -352,7 +406,18 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           ElevatedButton(
             onPressed: () async {
               final location = locationController.text.trim();
-              if (location.isEmpty) return;
+              final lat = double.tryParse(latitude.text);
+              final lng = double.tryParse(longitude.text);
+              if (location.isEmpty ||
+                  ((latitude.text.isNotEmpty || longitude.text.isNotEmpty) &&
+                      (lat == null ||
+                          lng == null ||
+                          !(lat.abs() <= 90 && lng.abs() <= 180)))) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text(
+                        'Enter a location and a valid coordinate pair or leave both coordinates blank.')));
+                return;
+              }
               Navigator.pop(ctx);
 
               final auth = Provider.of<AuthService>(context, listen: false);
@@ -362,10 +427,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 await ApiService.sendTrackingLog(
                   auth.token!,
                   _currentTrip.id,
-                  latitude: 14.4644,
-                  longitude: 75.9218,
+                  latitude: lat,
+                  longitude: lng,
+                  incident: kind != 'Checkpoint',
                   locationName: location,
-                  notes: notesController.text.trim(),
+                  notes: '$kind. ${notesController.text.trim()}',
                 );
                 if (mounted) {
                   _refreshTripDetails();
@@ -410,8 +476,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       backgroundColor: AppColors.backgroundLight,
       appBar: AppBar(
         title: Text('Trip #$shortId'),
-        backgroundColor: AppColors.primaryGreen,
-        foregroundColor: Colors.white,
+        backgroundColor: AppColors.cream,
+        foregroundColor: AppColors.charcoal,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -547,7 +613,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     return Container(
       padding: const EdgeInsets.all(AppDimensions.spacingMd),
       decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
+        color: AppColors.lavender,
         borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
         border: Border.all(color: AppColors.borderLight),
         boxShadow: AppShadows.cardShadow,
@@ -566,7 +632,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                       _currentTrip.cropName ?? 'Agricultural Freight',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 17,
+                        fontSize: 23,
                         color: AppColors.textDark,
                       ),
                       overflow: TextOverflow.ellipsis,
@@ -616,7 +682,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           if (_currentTrip.startedAt != null ||
               _currentTrip.completedAt != null) ...[
             const SizedBox(height: 12),
-            Row(
+            Wrap(
+              runSpacing: 8,
               children: [
                 if (_currentTrip.startedAt != null)
                   _buildTimestampChip(
@@ -1005,148 +1072,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   // Static route map card
   // ──────────────────────────────────────────────
 
-  Widget _buildRouteMapCard() {
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        border: Border.all(color: AppColors.borderLight),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: Row(
-              children: [
-                const Icon(Icons.map_outlined,
-                    size: 18, color: AppColors.primaryGreen),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Route Corridor',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: AppColors.textDark,
-                    ),
-                  ),
-                ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppColors.warningLight,
-                    borderRadius:
-                        BorderRadius.circular(AppDimensions.radiusPill),
-                    border: Border.all(
-                        color: AppColors.warningAmber.withValues(alpha: 0.3)),
-                  ),
-                  child: const Text(
-                    'Static Visualisation',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: AppColors.warningAmber,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SizedBox(
-            height: 200,
-            child: FlutterMap(
-              options: MapOptions(
-                initialCenter: _midCoord,
-                initialZoom: 6.8,
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName:
-                      'com.dynamicagrilogistics.farmer_logistics_mobile',
-                ),
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: [_pickupCoord, _midCoord, _destCoord],
-                      strokeWidth: 4.0,
-                      color: AppColors.primaryGreen,
-                    ),
-                  ],
-                ),
-                MarkerLayer(
-                  markers: [
-                    Marker(
-                      point: _pickupCoord,
-                      width: 30,
-                      height: 30,
-                      child: const Icon(Icons.location_on,
-                          color: AppColors.successGreen, size: 30),
-                    ),
-                    Marker(
-                      point: _midCoord,
-                      width: 36,
-                      height: 36,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.infoBlue,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2),
-                        ),
-                        child: const Icon(Icons.local_shipping,
-                            color: Colors.white, size: 18),
-                      ),
-                    ),
-                    Marker(
-                      point: _destCoord,
-                      width: 30,
-                      height: 30,
-                      child: const Icon(Icons.flag_rounded,
-                          color: AppColors.errorRed, size: 30),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _mapLegend(Icons.location_on, AppColors.successGreen, 'Origin'),
-                _mapLegend(
-                    Icons.local_shipping, AppColors.infoBlue, 'In Transit'),
-                _mapLegend(
-                    Icons.flag_rounded, AppColors.errorRed, 'Destination'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _mapLegend(IconData icon, Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: color, size: 14),
-        const SizedBox(width: 4),
-        Text(label,
-            style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
-      ],
-    );
-  }
-
-  // ──────────────────────────────────────────────
-  // Audit log timeline
-  // ──────────────────────────────────────────────
-
+  Widget _buildRouteMapCard() => ShipmentMap(logs: _logs);
   Widget _buildAuditLogsCard() {
     return Container(
       padding: const EdgeInsets.all(AppDimensions.spacingMd),

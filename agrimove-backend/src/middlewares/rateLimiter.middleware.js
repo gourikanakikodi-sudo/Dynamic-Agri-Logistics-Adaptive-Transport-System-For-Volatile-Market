@@ -27,7 +27,9 @@ const config = require('../config/env');
 const { HTTP_STATUS } = require('../constants/httpStatus.constants');
 
 // ─── Response formatter (matches ApiError shape) ───────────────────────────────
-const rateLimitHandler = (_req, res) => {
+const rateLimitHandler = (limiterName) => (req, res) => {
+  // Keep the source of each 429 visible in server logs without logging request data.
+  require('../config/logger').warn(`Rate limit exceeded: ${limiterName} ${req.method} ${req.originalUrl}`);
   res.status(HTTP_STATUS.TOO_MANY_REQUESTS).json({
     success:    false,
     statusCode: HTTP_STATUS.TOO_MANY_REQUESTS,
@@ -37,13 +39,20 @@ const rateLimitHandler = (_req, res) => {
   });
 };
 
+// Development/demo limits accommodate role switching and dashboard refreshes.
+// Production always retains the configured strict limits (100 global / 10 auth
+// requests per window by default), regardless of demo environment variables.
+const isProduction = config.server.isProd;
+const globalMax = isProduction ? config.rateLimit.max : config.rateLimit.devMax;
+const authMax = isProduction ? config.rateLimit.authMax : config.rateLimit.devAuthMax;
+
 // ─── Global rate limiter ──────────────────────────────────────────────────────
 const globalLimiter = rateLimit({
   windowMs:       config.rateLimit.windowMs,  // 15 minutes
-  max:            config.rateLimit.max,        // 100 requests per window
+  max:            globalMax,
   standardHeaders: true,
   legacyHeaders:  false,
-  handler:        rateLimitHandler,
+  handler:        rateLimitHandler('global'),
   // Skip rate limiting in test environment
   skip: () => process.env.NODE_ENV === 'test',
 });
@@ -51,10 +60,10 @@ const globalLimiter = rateLimit({
 // ─── Auth route rate limiter ──────────────────────────────────────────────────
 const authLimiter = rateLimit({
   windowMs:        config.rateLimit.windowMs, // 15 minutes
-  max:             config.rateLimit.authMax,  // 10 requests per window
+  max:             authMax,
   standardHeaders: true,
   legacyHeaders:   false,
-  handler:         rateLimitHandler,
+  handler:         rateLimitHandler('auth'),
   skip: () => process.env.NODE_ENV === 'test',
   // Customise key to include the route path, preventing one endpoint's
   // limit from consuming another endpoint's quota

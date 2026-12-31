@@ -29,23 +29,26 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // Clean up test data created by this suite — truncate in FK-safe order.
-  await pgPool.query(`
-    TRUNCATE TABLE
-      tracking_events,
-      invoices,
-      trips,
-      bookings,
-      quotations,
-      transport_requests,
-      vehicles,
-      drivers,
-      provider_documents,
-      logistics_providers,
-      audit_logs,
-      users
-    RESTART IDENTITY CASCADE
-  `).catch(() => {
-    // If some tables don't exist yet (pre-migration), ignore
-  });
+  try {
+    // Migrations run before Jest starts, so cleanup errors must remain visible.
+    await pgPool.query(`
+      TRUNCATE TABLE
+        tracking_events,
+        invoices,
+        trips,
+        bookings,
+        quotations,
+        transport_requests,
+        vehicles,
+        drivers,
+        provider_documents,
+        logistics_providers,
+        audit_logs,
+        users
+      RESTART IDENTITY CASCADE
+    `);
+  } finally {
+    // Each Jest suite owns a module-local pool; close it before moving to the next suite.
+    await pgPool.end();
+  }
 });

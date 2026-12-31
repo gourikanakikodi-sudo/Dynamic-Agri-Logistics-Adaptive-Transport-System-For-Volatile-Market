@@ -229,8 +229,8 @@ const create = async ({
   requestId, farmerId, vehicleId, providerId,
   matchingScore, scoreBreakdown = {}, matchingMode = 'MULTIFACTOR',
   estimatedCost, status = 'PENDING',
-}) => {
-  const { rows } = await pgPool.query(
+}, db = pgPool) => {
+  const { rows } = await db.query(
     `INSERT INTO bookings (
        request_id, farmer_id, vehicle_id, provider_id,
        matching_score, score_breakdown, matching_mode,

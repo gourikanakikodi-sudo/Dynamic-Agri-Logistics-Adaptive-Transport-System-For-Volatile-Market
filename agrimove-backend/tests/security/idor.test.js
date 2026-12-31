@@ -149,7 +149,12 @@ describe('IDOR: Cross-Provider Driver Access', () => {
       .send(validDriverPayload(driverUser.userId));
 
     expect(createRes.status).toBe(201);
-    const driverId = createRes.body.data.driver.id || createRes.body.data.driver._id;
+    const invitationId = createRes.body.data.invitation.id;
+    const acceptRes = await request(app)
+      .post(`/api/v1/drivers/me/provider-invitations/${invitationId}/accept`)
+      .set('Authorization', `Bearer ${driverUser.accessToken}`);
+    expect(acceptRes.status).toBe(200);
+    const driverId = acceptRes.body.data.driverId;
 
     const res = await request(app)
       .patch(`/api/v1/drivers/${driverId}`)
@@ -170,8 +175,13 @@ describe('IDOR: Cross-Provider Driver Access', () => {
       .set('Authorization', `Bearer ${provA.accessToken}`)
       .send(validDriverPayload(driverUser.userId));
 
-    const driverId = createRes.body.data?.driver?.id || createRes.body.data?.driver?._id;
-    if (!driverId) { return; }
+    expect(createRes.status).toBe(201);
+    const invitationId = createRes.body.data.invitation.id;
+    const acceptRes = await request(app)
+      .post(`/api/v1/drivers/me/provider-invitations/${invitationId}/accept`)
+      .set('Authorization', `Bearer ${driverUser.accessToken}`);
+    expect(acceptRes.status).toBe(200);
+    const driverId = acceptRes.body.data.driverId;
 
     const res = await request(app)
       .delete(`/api/v1/drivers/${driverId}`)

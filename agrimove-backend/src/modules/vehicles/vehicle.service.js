@@ -390,8 +390,18 @@ const assignDriver = async (vehicleId, driverId, actor) => {
     throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Access denied. Driver does not belong to your provider profile.');
   }
 
-  if (vehicle.status !== 'AVAILABLE') {
-    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY, `Vehicle must be AVAILABLE. Current status: ${vehicle.status}.`);
+  const { rows: reservationRows } = await require('../../config/postgres').pgPool.query(
+    `SELECT id FROM bookings WHERE vehicle_id=$1 AND provider_id=$2
+       AND status IN ('PENDING','CONFIRMED') AND trip_id IS NULL`,
+    [vehicleId, provider._id || provider.id]
+  );
+  if (vehicle.assignedDriverId) {
+    throw new ApiError(HTTP_STATUS.CONFLICT, 'This vehicle already has an assigned driver.');
+  }
+  const mayPairReservedVehicle = vehicle.status === 'ASSIGNED' && reservationRows.length === 1;
+  if (vehicle.status !== 'AVAILABLE' && !mayPairReservedVehicle) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY,
+      `Vehicle must be available or reserved for one undispatched booking. Current status: ${vehicle.status}.`);
   }
   if (driver.availability !== 'AVAILABLE') {
     throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY, `Driver must be AVAILABLE. Current status: ${driver.availability}.`);
@@ -400,11 +410,31 @@ const assignDriver = async (vehicleId, driverId, actor) => {
     throw new ApiError(HTTP_STATUS.CONFLICT, 'This driver is already assigned to another vehicle.');
   }
 
-  // Update both in parallel (both are PG tables)
-  const [updatedVehicle, updatedDriver] = await Promise.all([
-    VehicleRepo.updateById(vehicleId, { assignedDriverId: driverId, status: 'ASSIGNED' }),
-    DriverRepo.updateById(driverId, { assignedVehicleId: vehicleId }),
-  ]);
+  // Pairing is separate from reserving a load. Keep both assignments atomic.
+  const db = await require('../../config/postgres').pgPool.connect();
+  try {
+    await db.query('BEGIN');
+    const v = await db.query(`UPDATE vehicles v SET assigned_driver_id=$2
+      WHERE v.id=$1 AND v.assigned_driver_id IS NULL
+        AND v.provider_id=$3 AND NOT v.is_deleted
+        AND (v.status='AVAILABLE' OR (v.status='ASSIGNED' AND
+          (SELECT COUNT(*) FROM bookings b WHERE b.vehicle_id=v.id AND b.provider_id=v.provider_id
+            AND b.status IN ('PENDING','CONFIRMED') AND b.trip_id IS NULL)=1))
+        AND NOT EXISTS (SELECT 1 FROM trips t WHERE t.vehicle_id=v.id
+          AND t.status IN ('ASSIGNED','ACCEPTED','IN_PROGRESS'))`, [vehicleId,driverId,provider.id]);
+    if (!v.rowCount) throw new ApiError(409, 'Vehicle is no longer available.');
+    const d = await db.query(`UPDATE drivers SET assigned_vehicle_id=$2
+      WHERE id=$1 AND assigned_vehicle_id IS NULL AND availability='AVAILABLE' AND is_active
+        AND verification_status='VERIFIED' AND license_expiry>=current_date AND NOT is_deleted
+        AND current_shipment_id IS NULL AND provider_id=$3`, [driverId,vehicleId,provider.id]);
+    if (!d.rowCount) throw new ApiError(409, 'An available, verified driver is required.');
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally { db.release(); }
+  const updatedVehicle = await VehicleRepo.findById(vehicleId);
+  const updatedDriver = await DriverRepo.findById(driverId);
 
   AuditLogService.log({
     eventType:   AUDIT_EVENTS.DRIVER_VEHICLE_ASSIGNED,

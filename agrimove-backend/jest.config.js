@@ -56,8 +56,8 @@ module.exports = {
   // Verbose output for CI clarity
   verbose: true,
 
-  // Force exit after all tests complete (avoids hanging async operations)
-  forceExit: true,
+  // Let Jest exit naturally so open handles surface as failures.
+  forceExit: false,
 
   // Detect open handles (useful for diagnosing test hangs)
   detectOpenHandles: true,

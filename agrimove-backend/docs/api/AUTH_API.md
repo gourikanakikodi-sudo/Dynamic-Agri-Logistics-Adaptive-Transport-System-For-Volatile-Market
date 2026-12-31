@@ -82,7 +82,7 @@ Account status is `PENDING_VERIFICATION` until email is verified.
 | `email` | Required. Valid email format. Lowercased. Unique across platform. |
 | `phone` | Required. 10-digit Indian mobile (starts with 6–9). Unique. |
 | `password` | Required. 8–72 chars. Must contain uppercase, lowercase, number. |
-| `role` | Required. One of: `FARMER`, `BUYER`, `LOGISTICS_PROVIDER`, `DRIVER`. |
+| `role` | Required. One of: `FARMER`, `AGENT`, `LOGISTICS_PROVIDER`, `DRIVER`. |
 
 **Success — 201 Created**
 ```json

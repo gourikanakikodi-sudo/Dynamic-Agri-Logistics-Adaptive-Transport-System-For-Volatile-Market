@@ -29,13 +29,43 @@ const getMyProfile = asyncHandler(async (req, res) => {
 
 // POST /api/v1/drivers
 const createDriver = asyncHandler(async (req, res) => {
-  const driver = await driverService.createDriver(
+  const invitation = await driverService.createDriver(
     req.user._id, req.body, withContext(req.user, req)
   );
   res.status(HTTP_STATUS.CREATED).json(
-    new ApiResponse(HTTP_STATUS.CREATED, 'Driver added to roster.', { driver })
+    new ApiResponse(HTTP_STATUS.CREATED, 'Invitation sent. The driver must accept before joining your fleet.', { invitation })
   );
 });
+
+const findEligibleDriver = asyncHandler(async (req, res) => {
+  const driver = await driverService.findEligibleDriver(req.user._id, req.query.phone);
+  res.status(HTTP_STATUS.OK).json(new ApiResponse(HTTP_STATUS.OK,
+    driver ? 'Eligible driver found.' : 'No eligible Driver account found for this mobile number.', { driver }));
+});
+
+const listMyProviderInvitations = asyncHandler(async (req, res) => {
+  const invitations = await driverService.listMyProviderInvitations(req.user._id);
+  res.status(HTTP_STATUS.OK).json(new ApiResponse(HTTP_STATUS.OK, 'Provider invitations fetched.', { invitations }));
+});
+
+const respondToProviderInvitation = (accept) => asyncHandler(async (req, res) => {
+  const result = await driverService.respondToProviderInvitation(req.user._id, req.params.invitationId, accept);
+  const messages = {
+    ACCEPTED: 'Provider invitation accepted. Your account is now linked to the fleet.',
+    DECLINED: 'Provider invitation declined.',
+    EXPIRED: 'This provider invitation has expired.',
+    NOT_FOUND: 'Provider invitation not found.',
+    NOT_PENDING: 'This provider invitation has already been answered.',
+    INELIGIBLE: 'This account or provider is no longer eligible.',
+    ALREADY_ASSOCIATED: 'This Driver account is already linked to a fleet.',
+  };
+  const status = result.outcome === 'ACCEPTED' || result.outcome === 'DECLINED' ? 200
+    : result.outcome === 'NOT_FOUND' ? 404 : 409;
+  res.status(status).json(new ApiResponse(status, messages[result.outcome] || 'Invitation could not be processed.', result));
+});
+
+const acceptProviderInvitation = respondToProviderInvitation(true);
+const declineProviderInvitation = respondToProviderInvitation(false);
 
 // GET /api/v1/drivers/available
 const getAvailableDrivers = asyncHandler(async (req, res) => {
@@ -121,7 +151,22 @@ const deleteDriver = asyncHandler(async (req, res) => {
   );
 });
 
+const verifyDriver = asyncHandler(async (req,res) => {
+  const { pgPool } = require('../../config/postgres');
+  const result = await pgPool.query(`UPDATE drivers SET verification_status='VERIFIED'
+    WHERE id=$1 AND verification_status='PENDING' AND license_expiry>=current_date
+    AND is_active AND NOT is_deleted RETURNING id`, [req.params.id]);
+  if (!result.rowCount) throw new ApiError(409, 'Check driver status and licence expiry.');
+  require('../auditlog/auditlog.service').log({
+    eventType:'DRIVER_UPDATED',actorId:req.user._id,actorRole:req.user.role,
+    targetId:req.params.id,targetModel:'Driver',description:'Verified driver licence',ipAddress:req.ip
+  });
+  res.json(new ApiResponse(200,'Driver verified.',result.rows[0]));
+});
+
 module.exports = {
+  verifyDriver,
+  findEligibleDriver, listMyProviderInvitations, acceptProviderInvitation, declineProviderInvitation,
   createDriver, getAvailableDrivers, getMyDrivers, listDrivers,
   getDriverById, getMyProfile, updateDriver, updateAvailability, updateLocation,
   uploadLicenseDoc, deleteDriver,

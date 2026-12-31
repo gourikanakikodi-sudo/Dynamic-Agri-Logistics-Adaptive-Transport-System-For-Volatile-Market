@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import '../widgets/shipment_map.dart';
 import 'package:provider/provider.dart';
 import '../models/trip.dart';
 import '../services/api_service.dart';
@@ -28,12 +27,6 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   String? _errorMessage;
   DateTime? _lastRefreshed;
 
-  // Static corridor waypoints for route visualisation (no live GPS available).
-  // Real-time positioning requires a geolocator integration not yet implemented.
-  final LatLng _pickupCoord = const LatLng(16.4000, 74.7500);
-  final LatLng _destCoord = const LatLng(12.9716, 77.5946);
-  final LatLng _driverCoord = const LatLng(14.4644, 75.9218);
-
   @override
   void initState() {
     super.initState();
@@ -51,7 +44,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
     try {
       final trip = await ApiService.getTripDetail(auth.token!, widget.tripId);
-      final logs = await ApiService.getTripTrackingLogs(auth.token!, widget.tripId);
+      final logs =
+          await ApiService.getTripTrackingLogs(auth.token!, widget.tripId);
       if (mounted) {
         setState(() {
           _trip = trip;
@@ -109,9 +103,10 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     return Scaffold(
       backgroundColor: AppColors.backgroundLight,
       appBar: AppBar(
-        title: Text('Shipment #${widget.tripId.length > 8 ? widget.tripId.substring(0, 8).toUpperCase() : widget.tripId.toUpperCase()}'),
-        backgroundColor: AppColors.primaryGreen,
-        foregroundColor: Colors.white,
+        title: Text(
+            'Shipment #${widget.tripId.length > 8 ? widget.tripId.substring(0, 8).toUpperCase() : widget.tripId.toUpperCase()}'),
+        backgroundColor: AppColors.cream,
+        foregroundColor: AppColors.charcoal,
         actions: [
           if (_lastRefreshed != null)
             Center(
@@ -119,7 +114,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 padding: const EdgeInsets.only(right: 4),
                 child: Text(
                   _formatLastRefreshed(),
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  style:
+                      const TextStyle(fontSize: 11, color: AppColors.textMuted),
                 ),
               ),
             ),
@@ -128,7 +124,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                        color: AppColors.forest, strokeWidth: 2),
                   )
                 : const Icon(Icons.refresh),
             tooltip: 'Refresh Status',
@@ -137,7 +134,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.primaryGreen))
+          ? const Center(
+              child: CircularProgressIndicator(color: AppColors.primaryGreen))
           : _errorMessage != null
               ? Center(
                   child: AppErrorState(
@@ -150,7 +148,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                   ? const Center(
                       child: AppEmptyState(
                         title: 'Trip Assignment Not Found',
-                        message: 'The requested trip record could not be retrieved from the server.',
+                        message:
+                            'The requested trip record could not be retrieved from the server.',
                         icon: Icons.local_shipping_outlined,
                       ),
                     )
@@ -194,213 +193,55 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
   Widget _buildProgressBanner(TripAssignment trip, double progressRatio) {
     return Container(
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.secondaryGreen, AppColors.primaryGreen],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      padding: const EdgeInsets.all(AppDimensions.spacingLg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+            color: AppColors.mint, borderRadius: BorderRadius.circular(26)),
+        child: Row(children: [
+          Expanded(
+              child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      trip.cropName ?? 'Agricultural Produce',
+                StatusBadge(status: trip.status, size: StatusBadgeSize.small),
+                const SizedBox(height: 12),
+                Text(trip.cropName ?? 'Agricultural produce',
+                    style: const TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -.8)),
+                if (trip.totalWeightKg != null)
+                  Text('${trip.totalWeightKg!.toStringAsFixed(0)} kg',
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
+                SelectableText('Trip #${trip.id}',
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.textBody))
+              ])),
+          const SizedBox(width: 12),
+          Column(children: [
+            SizedBox.square(
+                dimension: 74,
+                child: Stack(alignment: Alignment.center, children: [
+                  Positioned.fill(
+                      child: TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0, end: progressRatio),
+                          duration: const Duration(milliseconds: 500),
+                          builder: (_, value, child) =>
+                              CircularProgressIndicator(
+                                  value: value,
+                                  strokeWidth: 8,
+                                  backgroundColor: Colors.white54,
+                                  strokeCap: StrokeCap.round))),
+                  Text('${(progressRatio * 100).round()}%',
                       style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Trip #${trip.id}',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.8),
-                        fontSize: 12,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(
-                status: trip.status,
-                size: StatusBadgeSize.regular,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppDimensions.spacingMd),
-
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppDimensions.radiusPill),
-            child: LinearProgressIndicator(
-              value: progressRatio,
-              minHeight: 8,
-              backgroundColor: Colors.white24,
-              valueColor: const AlwaysStoppedAnimation<Color>(AppColors.warningAmber),
-            ),
-          ),
-          const SizedBox(height: AppDimensions.spacingSm),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '${(progressRatio * 100).toInt()}% Route Completed',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 12,
-                ),
-              ),
-              Text(
-                'Cargo: ${(trip.totalWeightKg ?? 5000).toStringAsFixed(0)} kg',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
+                          fontWeight: FontWeight.w800, fontSize: 20))
+                ])),
+            const SizedBox(height: 10),
+            const Text('Milestones', style: TextStyle(fontSize: 12))
+          ])
+        ]));
   }
 
-  Widget _buildMapCard() {
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(AppDimensions.radiusLg),
-        border: Border.all(color: AppColors.borderLight),
-        boxShadow: AppShadows.cardShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            height: 240,
-            child: Stack(
-              children: [
-                FlutterMap(
-                  options: MapOptions(
-                    initialCenter: _driverCoord,
-                    initialZoom: 6.8,
-                  ),
-                  children: [
-                    TileLayer(
-                      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.dynamicagrilogistics.farmer_logistics_mobile',
-                    ),
-                    PolylineLayer(
-                      polylines: [
-                        Polyline(
-                          points: [_pickupCoord, _driverCoord, _destCoord],
-                          strokeWidth: 4.0,
-                          color: AppColors.primaryGreen,
-                        ),
-                      ],
-                    ),
-                    MarkerLayer(
-                      markers: [
-                        Marker(
-                          point: _pickupCoord,
-                          width: 36,
-                          height: 36,
-                          child: const Icon(Icons.location_on, color: AppColors.successGreen, size: 36),
-                        ),
-                        Marker(
-                          point: _driverCoord,
-                          width: 40,
-                          height: 40,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: AppColors.primaryGreen,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 2.5),
-                              boxShadow: AppShadows.cardShadow,
-                            ),
-                            child: const Icon(Icons.local_shipping, color: Colors.white, size: 20),
-                          ),
-                        ),
-                        Marker(
-                          point: _destCoord,
-                          width: 36,
-                          height: 36,
-                          child: const Icon(Icons.flag_rounded, color: AppColors.errorRed, size: 36),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                Positioned(
-                  top: 10,
-                  left: 10,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(AppDimensions.radiusSm),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.info_outline, color: Colors.white, size: 12),
-                        SizedBox(width: 5),
-                        Text(
-                          'Static Route View — No Live GPS',
-                          style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppDimensions.spacingMd, vertical: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _buildMapLegend(Icons.location_on, AppColors.successGreen, 'Origin Point'),
-                _buildMapLegend(Icons.local_shipping, AppColors.primaryGreen, 'In Transit'),
-                _buildMapLegend(Icons.flag_rounded, AppColors.errorRed, 'Destination'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMapLegend(IconData icon, Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: color, size: 14),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: const TextStyle(fontSize: 11, color: AppColors.textMuted, fontWeight: FontWeight.w500),
-        ),
-      ],
-    );
-  }
+  Widget _buildMapCard() => ShipmentMap(logs: _logs);
 
   Widget _buildDriverVehicleCard(TripAssignment trip) {
     return Container(
@@ -420,7 +261,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
               color: AppColors.accentSage,
               borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
             ),
-            child: const Icon(Icons.person, color: AppColors.primaryGreen, size: 26),
+            child: const Icon(Icons.person,
+                color: AppColors.primaryGreen, size: 26),
           ),
           const SizedBox(width: AppDimensions.spacingMd),
           Expanded(
@@ -429,18 +271,27 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
               children: [
                 Text(
                   trip.driverName ?? 'Assigned Logistics Driver',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textDark),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      color: AppColors.textDark),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Vehicle: ${trip.vehiclePlate ?? "KA 22 F 1234"} • ${trip.vehicleType ?? "10-Ton Truck"}',
-                  style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  [trip.vehiclePlate, trip.vehicleType]
+                      .whereType<String>()
+                      .join(' · '),
+                  style:
+                      const TextStyle(fontSize: 12, color: AppColors.textMuted),
                 ),
                 if (trip.driverPhone != null) ...[
                   const SizedBox(height: 2),
                   Text(
                     'Phone: ${trip.driverPhone}',
-                    style: const TextStyle(fontSize: 12, color: AppColors.primaryGreen, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.primaryGreen,
+                        fontWeight: FontWeight.w600),
                   ),
                 ],
               ],
@@ -448,11 +299,13 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
           ),
           if (trip.driverPhone != null)
             IconButton.filledTonal(
-              icon: const Icon(Icons.phone, color: AppColors.primaryGreen, size: 20),
+              icon: const Icon(Icons.phone,
+                  color: AppColors.primaryGreen, size: 20),
               onPressed: () {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('Connecting to driver phone (${trip.driverPhone})...'),
+                    content: Text(
+                        'Connecting to driver phone (${trip.driverPhone})...'),
                     backgroundColor: AppColors.primaryGreen,
                   ),
                 );
@@ -475,25 +328,34 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionHeader(title: 'Logistics Route', subtitle: 'Dispatched transport path'),
+          const SectionHeader(
+              title: 'Logistics Route', subtitle: 'Dispatched transport path'),
           const SizedBox(height: AppDimensions.spacingMd),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Padding(
                 padding: EdgeInsets.only(top: 2),
-                child: Icon(Icons.trip_origin, color: AppColors.successGreen, size: 18),
+                child: Icon(Icons.trip_origin,
+                    color: AppColors.successGreen, size: 18),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Pickup Origin', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.textMuted)),
+                    const Text('Pickup Origin',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textMuted)),
                     const SizedBox(height: 2),
                     Text(
-                      trip.origin ?? 'Farm Gate, Belagavi District, Karnataka',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textDark),
+                      trip.origin ?? 'Pickup not supplied',
+                      style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textDark),
                     ),
                   ],
                 ),
@@ -515,18 +377,26 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
             children: [
               const Padding(
                 padding: EdgeInsets.only(top: 2),
-                child: Icon(Icons.location_on, color: AppColors.errorRed, size: 18),
+                child: Icon(Icons.location_on,
+                    color: AppColors.errorRed, size: 18),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Delivery Destination', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.textMuted)),
+                    const Text('Delivery Destination',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textMuted)),
                     const SizedBox(height: 2),
                     Text(
-                      trip.destination ?? 'Bengaluru Central APMC Market',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textDark),
+                      trip.destination ?? 'Destination not supplied',
+                      style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textDark),
                     ),
                   ],
                 ),
@@ -561,7 +431,10 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
               ),
               child: Text(
                 '${_logs.length} checkpoints',
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.primaryGreen),
+                style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.primaryGreen),
               ),
             ),
           ),
@@ -581,7 +454,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: _logs.length,
-              separatorBuilder: (_, __) => const Divider(height: 16, color: AppColors.borderLight),
+              separatorBuilder: (_, __) =>
+                  const Divider(height: 16, color: AppColors.borderLight),
               itemBuilder: (ctx, idx) {
                 // Reverse chronological order
                 final log = _logs[_logs.length - 1 - idx];
@@ -598,9 +472,12 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                       decoration: BoxDecoration(
                         color: AppColors.accentSage,
                         shape: BoxShape.circle,
-                        border: Border.all(color: AppColors.primaryGreen.withValues(alpha: 0.3)),
+                        border: Border.all(
+                            color:
+                                AppColors.primaryGreen.withValues(alpha: 0.3)),
                       ),
-                      child: const Icon(Icons.check_circle_outline, size: 14, color: AppColors.primaryGreen),
+                      child: const Icon(Icons.check_circle_outline,
+                          size: 14, color: AppColors.primaryGreen),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -616,19 +493,24 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                               ),
                               Text(
                                 formattedTime,
-                                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                                style: const TextStyle(
+                                    fontSize: 11, color: AppColors.textMuted),
                               ),
                             ],
                           ),
                           const SizedBox(height: 6),
                           Row(
                             children: [
-                              const Icon(Icons.place_outlined, size: 14, color: AppColors.textMuted),
+                              const Icon(Icons.place_outlined,
+                                  size: 14, color: AppColors.textMuted),
                               const SizedBox(width: 4),
                               Expanded(
                                 child: Text(
                                   log.location,
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textDark),
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textDark),
                                 ),
                               ),
                             ],
@@ -637,7 +519,10 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                             const SizedBox(height: 3),
                             Text(
                               log.notes!,
-                              style: const TextStyle(fontSize: 12, color: AppColors.textMuted, fontStyle: FontStyle.italic),
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                  fontStyle: FontStyle.italic),
                             ),
                           ],
                         ],

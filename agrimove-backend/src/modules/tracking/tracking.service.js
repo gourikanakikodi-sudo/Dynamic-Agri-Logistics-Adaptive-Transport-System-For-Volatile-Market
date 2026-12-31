@@ -92,7 +92,7 @@ async function _requireTripAccess(tripId, actor) {
 
   if (ADMIN_ROLES.includes(actor.role)) { return trip; }
 
-  // Farmer / Buyer
+  // Request owner
   if (str(trip.farmerId) === str(actor._id)) { return trip; }
 
   if (actor.role === ROLES.AGENT) {
@@ -154,6 +154,7 @@ const createTrackingEvent = async (data, actor, io) => {
   const trip = await TripRepo.findById(data.tripId);
   assertExists(trip, 'Trip');
 
+  if (data.eventType === 'DELIVERED') throw new ApiError(422, 'Use the driver delivery form.');
   await _requireTrackingWriteAccess(trip, actor);
 
   const lastEvent = await TrackingEventRepo.findLatestByTripId(data.tripId);

@@ -74,6 +74,7 @@ const getPlatformSummary = async (query, actor) => {
   // Soft-delete filter for PG entities
   const pgNotDeleted = (col = 'created_at') => `is_deleted = FALSE${pgDateWhere(col) ? ` AND ${pgDateWhere(col)}` : ''}`;
 
+  const visibleUsers = pgNotDeleted() + " AND role IN ('ADMIN','SUPER_ADMIN','FARMER','AGENT','LOGISTICS_PROVIDER','DRIVER')";
   // Run all counts in parallel
   const [
     usersByRole,
@@ -88,8 +89,8 @@ const getPlatformSummary = async (query, actor) => {
     invoicesByStatus,
     financials,
   ] = await Promise.all([
-    pgCountByField('users',               'role',                pgNotDeleted(), pgDateParams),
-    pgCountByField('users',               'status',              pgNotDeleted(), pgDateParams),
+    pgCountByField('users',               'role',                visibleUsers, pgDateParams),
+    pgCountByField('users',               'status',              visibleUsers, pgDateParams),
     pgCountByField('logistics_providers', 'verification_status', pgNotDeleted(), pgDateParams),
     pgCountByField('drivers',             'availability',        pgNotDeleted(), pgDateParams),
     pgCountByField('vehicles',            'status',              pgNotDeleted(), pgDateParams),

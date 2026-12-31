@@ -151,9 +151,11 @@ const hydrate = (user) => {
  * @param {boolean} [opts.withPasswordOTP] include password-reset OTP fields
  * @param {boolean} [opts.includeSoftDeleted] bypass is_deleted filter
  */
+// Keep historic identities for foreign keys but exclude them from sign-in and management.
+const activeRoles = "role IN ('FARMER','DRIVER','AGENT','ADMIN','LOGISTICS_PROVIDER','SUPER_ADMIN')";
 const findByEmail = async (email, opts = {}) => {
   const cols = _buildCols(opts);
-  const whereParts = ['LOWER(email) = LOWER($1)'];
+  const whereParts = [activeRoles, 'LOWER(email) = LOWER($1)'];
   if (!opts.includeSoftDeleted) {whereParts.push('is_deleted = FALSE');}
   const { rows } = await pgPool.query(
     `SELECT ${cols} FROM users WHERE ${whereParts.join(' AND ')} LIMIT 1`,
@@ -169,7 +171,7 @@ const findByEmail = async (email, opts = {}) => {
  */
 const findById = async (id, opts = {}) => {
   const cols = _buildCols(opts);
-  const whereParts = ['id = $1'];
+  const whereParts = [activeRoles, 'id = $1'];
   if (!opts.includeSoftDeleted) {whereParts.push('is_deleted = FALSE');}
   const { rows } = await pgPool.query(
     `SELECT ${cols} FROM users WHERE ${whereParts.join(' AND ')} LIMIT 1`,
@@ -184,7 +186,7 @@ const findById = async (id, opts = {}) => {
 const findByPhone = async (phone, opts = {}) => {
   const cols = _buildCols(opts);
   const { rows } = await pgPool.query(
-    `SELECT ${cols} FROM users WHERE phone = $1 AND is_deleted = FALSE LIMIT 1`,
+    `SELECT ${cols} FROM users WHERE phone = $1 AND ${activeRoles} AND is_deleted = FALSE LIMIT 1`,
     [phone]
   );
   return hydrate(rowToUser(rows[0]));
@@ -222,7 +224,7 @@ const existsByPhone = async (phone, excludeId = null) => {
  */
 const listUsers = async ({ page = 1, limit = 10, sort = 'created_at', order = 'desc', role, status, search } = {}) => {
   const offset = (page - 1) * limit;
-  const conditions = ['is_deleted = FALSE'];
+  const conditions = [activeRoles, 'is_deleted = FALSE'];
   const params = [];
   let pi = 1;
 
@@ -291,6 +293,24 @@ const create = async ({
   return hydrate(rowToUser(rows[0]));
 };
 
+/** Update credentials only while an account is still awaiting email verification. */
+const updatePendingRegistration = async (id, {
+  fullName, phone, passwordHash, role, emailOtpHash, emailOtpExpiry,
+}) => {
+  const { rows } = await pgPool.query(
+    `UPDATE users
+     SET full_name = $2, phone = $3, password_hash = $4, role = $5,
+         email_otp_hash = $6, email_otp_expiry = $7,
+         email_otp_attempts = 0, otp_locked_until = NULL,
+         updated_at = NOW()
+     WHERE id = $1 AND is_email_verified = FALSE
+       AND status = 'PENDING_VERIFICATION' AND is_deleted = FALSE
+     RETURNING ${SAFE_COLS}`,
+    [id, fullName, phone, passwordHash, role, emailOtpHash, emailOtpExpiry]
+  );
+  return hydrate(rowToUser(rows[0]));
+};
+
 // ─── UPDATE (partial field updates) ──────────────────────────────────────────
 
 /**
@@ -352,6 +372,14 @@ const setEmailOTP = (id, { otpHash, otpExpiry }) =>
   updateById(id, {
     email_otp_hash:     otpHash,
     email_otp_expiry:   otpExpiry,
+    email_otp_attempts: 0,
+    otp_locked_until:   null,
+  });
+
+const clearEmailOTP = (id) =>
+  updateById(id, {
+    email_otp_hash:     null,
+    email_otp_expiry:   null,
     email_otp_attempts: 0,
     otp_locked_until:   null,
   });
@@ -584,12 +612,14 @@ module.exports = {
 
   // Create
   create,
+  updatePendingRegistration,
 
   // Update
   updateById,
   activateAccount,
   activateAndLogin,
   setEmailOTP,
+  clearEmailOTP,
   setPasswordResetOTP,
   clearPasswordResetOTP,
   setNewPassword,

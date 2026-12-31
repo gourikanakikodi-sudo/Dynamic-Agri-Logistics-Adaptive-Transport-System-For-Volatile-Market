@@ -8,6 +8,8 @@
 
 const TRRepo = require('../../db/repositories/transport_request.repository');
 const CropRepo = require('../../db/repositories/crop.repository');
+const ProviderRepo = require('../../db/repositories/provider.repository');
+const QuotationRepo = require('../../db/repositories/quotation.repository');
 const ApiError = require('../../utils/ApiError');
 const { HTTP_STATUS } = require('../../constants/httpStatus.constants');
 const { assertExists } = require('../../utils/ownershipCheck');
@@ -21,7 +23,9 @@ const { ADMIN_ROLES, ROLES } = require('../../constants/roles.constants');
 
 const { calculateFare } = require('../../services/pricingService');
 const { getRoadDistanceKm } = require('../../services/routeDistanceService');
+const { isValidCoordinates } = require('../../services/locationService');
 const { pgPool } = require('../../config/postgres');
+const { getIO } = require('../../config/socket');
 
 /**
  * Calculate a fare estimate.
@@ -72,6 +76,8 @@ const getTransportQuote = async (data) => {
       configuredRate
     ),
     estimatedDuration: route.duration,
+    distanceSource: route.distanceSource,
+    distanceApproximate: route.distanceApproximate,
   };
 };
 
@@ -81,6 +87,15 @@ const getTransportQuote = async (data) => {
  * has not yet been verified to contain fare and distance columns.
  */
 const createRequest = async (requesterId, data, actor) => {
+  if (!isValidCoordinates(data.pickupLocation?.coordinates)) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY,
+      'Pickup coordinates are required as [longitude, latitude]. Resolve the pickup location before submitting.');
+  }
+  if (!isValidCoordinates(data.destination?.coordinates)) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY,
+      'Destination coordinates are required as [longitude, latitude]. Resolve the destination before submitting.');
+  }
+
   const crop = await CropRepo.findById(data.cropId);
   assertExists(crop, 'Crop');
 
@@ -100,7 +115,17 @@ const createRequest = async (requesterId, data, actor) => {
     );
   }
 
+  if (actor.role === ROLES.FARMER && !data.cropListingId)
+    throw new ApiError(422, 'Select an available produce listing.');
+  if (data.cropListingId) {
+    const available = await pgPool.query(
+      `SELECT id FROM farmer_crop_listings WHERE id=$1 AND farmer_id=$2 AND crop_id=$3
+        AND status='AVAILABLE' AND quantity_kg >= $4 * 1000::numeric`,
+      [data.cropListingId, requesterId, data.cropId, data.quantityTonnes]);
+    if (!available.rowCount) throw new ApiError(422, 'Produce unavailable or weight exceeds listing.');
+  }
   const request = await TRRepo.create({
+    listingId: data.cropListingId,
     requesterId,
     cropId: data.cropId,
     cropName: crop.name,
@@ -149,9 +174,12 @@ const submitRequest = async (requestId, actorId) => {
     );
   }
 
-  return TRRepo.updateById(requestId, {
-    status: REQUEST_STATUS.OPEN,
-  });
+  try {
+    return await TRRepo.updateById(requestId, { status: REQUEST_STATUS.OPEN });
+  } catch (error) {
+    if (error.code === '23514') throw new ApiError(409, 'Produce is no longer available.');
+    throw error;
+  }
 };
 
 const listRequests = async (query, actor) => {
@@ -173,7 +201,12 @@ const listRequests = async (query, actor) => {
     cropId,
   };
 
-  if (actor.role === ROLES.LOGISTICS_PROVIDER) {
+  const vendor = [ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role);
+  if (vendor) {
+    const profile = await require('../../db/repositories/provider.repository').findByUserId(actor._id);
+    if (!profile?.isActive || profile.verificationStatus !== 'VERIFIED')
+      throw new ApiError(403, 'A verified fleet is required.');
+    opts.excludeRejectedByProviderId = profile.id;
     const providerVisibleStatuses = [
       REQUEST_STATUS.OPEN,
       REQUEST_STATUS.MATCHED,
@@ -189,7 +222,7 @@ const listRequests = async (query, actor) => {
     opts.status = status;
   }
 
-  if (!ADMIN_ROLES.includes(actor.role) && actor.role !== ROLES.LOGISTICS_PROVIDER) {
+  if (!ADMIN_ROLES.includes(actor.role) && !vendor) {
     opts.requesterId = actor._id;
   } else if (ADMIN_ROLES.includes(actor.role) && requesterId) {
     opts.requesterId = requesterId;
@@ -240,6 +273,8 @@ const updateRequest = async (requestId, updates, actorId) => {
     );
   }
 
+  if (request.listingId && (updates.cropId || updates.quantityTonnes || updates.cropListingId))
+    throw new ApiError(422, 'Cancel this request before changing the reserved produce.');
   const fields = {};
 
   if (updates.quantityTonnes !== null && updates.quantityTonnes !== undefined) {
@@ -305,6 +340,100 @@ const cancelRequest = async (requestId, actorId, reason) => {
   return TRRepo.updateById(requestId, fields);
 };
 
+const rejectRequestForProvider = async (requestId, actor, reason = '') => {
+  const provider = await ProviderRepo.findByUserId(actor._id);
+  if (!provider || !provider.isActive || provider.verificationStatus !== 'VERIFIED') {
+    throw new ApiError(HTTP_STATUS.FORBIDDEN, 'A verified, active provider profile is required.');
+  }
+
+  const request = await TRRepo.findById(requestId);
+  assertExists(request, 'Transport request');
+  if (![REQUEST_STATUS.OPEN, REQUEST_STATUS.MATCHED].includes(request.status)) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY,
+      `Only open or matched requests can be rejected. Current status: ${request.status}.`);
+  }
+  if (request.deliveryDeadline && new Date(request.deliveryDeadline) < new Date()) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY, 'This transport request has expired.');
+  }
+  if (await QuotationRepo.findPendingByRequestAndProvider(requestId, provider.id)) {
+    throw new ApiError(HTTP_STATUS.CONFLICT,
+      'Withdraw your pending quotation before rejecting this request.');
+  }
+
+  let decision;
+  try {
+    const { rows } = await pgPool.query(
+      `INSERT INTO provider_request_rejections(request_id, provider_id, reason)
+       VALUES($1,$2,$3) RETURNING id,request_id AS "requestId",provider_id AS "providerId",reason,created_at AS "createdAt"`,
+      [requestId, provider.id, reason]
+    );
+    decision = { ...rows[0], status: 'REJECTED' };
+  } catch (error) {
+    if (error.code === '23505') {
+      throw new ApiError(HTTP_STATUS.CONFLICT, 'Your provider has already rejected this request.');
+    }
+    throw error;
+  }
+
+  AuditLog.log({
+    eventType: AUDIT_EVENTS.PROVIDER_REQUEST_REJECTED,
+    actorId: actor._id,
+    actorRole: actor.role,
+    targetId: requestId,
+    targetModel: 'TransportRequest',
+    description: `Provider ${provider.companyName} rejected transport request ${requestId}`,
+    metadata: { providerId: String(provider.id), reason: reason || null },
+    ipAddress: actor._ipAddress,
+  });
+
+  try {
+    const io = getIO();
+    const farmerId = request.requesterId?._id || request.requesterId?.id || request.requesterId;
+    io?.to(`user:${String(farmerId)}`).emit('transport_request:provider_rejected', {
+      requestId: String(requestId),
+      providerName: provider.companyName,
+      reason: reason || null,
+    });
+  } catch (_) {
+    // The recorded provider decision remains authoritative if sockets are unavailable.
+  }
+  return decision;
+};
+
+const listProviderRejections = async (actor) => {
+  const params = [];
+  let scope;
+  if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
+    const provider = await ProviderRepo.findByUserId(actor._id);
+    if (!provider || !provider.isActive || provider.verificationStatus !== 'VERIFIED') {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, 'A verified, active provider profile is required.');
+    }
+    params.push(provider.id);
+    scope = 'pr.provider_id = $1';
+  } else if (actor.role === ROLES.FARMER) {
+    params.push(actor._id);
+    scope = 'tr.requester_id = $1';
+  } else {
+    throw new ApiError(HTTP_STATUS.FORBIDDEN, 'Provider rejection history is not available for this role.');
+  }
+
+  const { rows } = await pgPool.query(
+    `SELECT pr.id, pr.request_id AS "requestId", pr.provider_id AS "providerId",
+            pr.reason, pr.created_at AS "createdAt",
+            lp.company_name AS "providerName",
+            tr.crop_name AS "cropName", tr.quantity_tonnes AS "quantityTonnes",
+            tr.pickup_address AS "pickupAddress",
+            tr.destination_address AS "destinationAddress",
+            tr.status AS "requestStatus"
+       FROM provider_request_rejections pr
+       JOIN transport_requests tr ON tr.id = pr.request_id
+       JOIN logistics_providers lp ON lp.id = pr.provider_id
+      WHERE ${scope}
+      ORDER BY pr.created_at DESC`
+  , params);
+  return rows;
+};
+
 module.exports = {
   createRequest,
   getTransportQuote,
@@ -313,4 +442,6 @@ module.exports = {
   getRequestById,
   updateRequest,
   cancelRequest,
+  rejectRequestForProvider,
+  listProviderRejections,
 };

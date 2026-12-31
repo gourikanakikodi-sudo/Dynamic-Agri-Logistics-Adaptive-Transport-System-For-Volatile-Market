@@ -148,7 +148,7 @@ const getInvoiceById = async (invoiceId, actor) => {
     const isFarmer = farmerIdStr === String(actor._id);
 
     let isProvider = false;
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
+    if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
       const lp = await ProviderRepo.findByUserId(actor._id);
       const providerIdStr = String(invoice.providerId?._id || invoice.providerId?.id || invoice.providerId);
       isProvider = !!lp && providerIdStr === String(lp._id || lp.id);
@@ -168,7 +168,7 @@ const listInvoices = async (query, actor) => {
   const filter = {};
 
   if (!ADMIN_ROLES.includes(actor.role)) {
-    if (actor.role === ROLES.LOGISTICS_PROVIDER) {
+    if ([ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)) {
       const lp = await ProviderRepo.findByUserId(actor._id);
       if (!lp) {
         return {
@@ -304,7 +304,7 @@ const updateInvoiceStatus = async (invoiceId, { status, disputeReason, paidAt },
   try {
     const { getIO } = require('../../config/socket');
     const io = getIO();
-    const targetUserId = actor.role === ROLES.LOGISTICS_PROVIDER
+    const targetUserId = [ROLES.AGENT, ROLES.LOGISTICS_PROVIDER].includes(actor.role)
       ? (updated.farmerId?._id || updated.farmerId?.id || updated.farmerId)
       : (updated.providerId?._id || updated.providerId?.id || updated.providerId);
 

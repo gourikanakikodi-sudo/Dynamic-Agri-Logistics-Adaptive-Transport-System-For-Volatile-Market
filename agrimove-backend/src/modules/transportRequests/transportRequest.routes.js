@@ -8,15 +8,16 @@ const authorize    = require('../../middlewares/authorize.middleware');
 const validate    = require('../../middlewares/validate.middleware');
 const {
   createRequestSchema,
+  resolveLocationSchema,
   updateRequestSchema,
   listRequestsQuerySchema,
-  cancelRequestSchema
+  cancelRequestSchema,
+  rejectProviderRequestSchema,
 } = require('./transportRequest.validator');
 const { ROLES } = require('../../constants/roles.constants');
 
 const REQUESTER_ROLES = [
   ROLES.FARMER,
-  ROLES.BUYER,
   ROLES.AGENT,
   ROLES.ADMIN,
   ROLES.SUPER_ADMIN
@@ -32,11 +33,29 @@ router.post(
   ctrl.getTransportQuote
 );
 
+router.post(
+  '/resolve-location',
+  authorize(...REQUESTER_ROLES),
+  validate(resolveLocationSchema),
+  ctrl.resolveLocation
+);
+
 router.post('/', authorize(...REQUESTER_ROLES), validate(createRequestSchema), ctrl.createRequest);
 router.get('/', validate(listRequestsQuerySchema, 'query'), ctrl.listRequests);
+router.get(
+  '/rejections',
+  authorize(ROLES.FARMER, ROLES.AGENT, ROLES.LOGISTICS_PROVIDER),
+  ctrl.listProviderRejections
+);
 router.get('/:id', ctrl.getRequestById);
 router.patch('/:id', authorize(...REQUESTER_ROLES), validate(updateRequestSchema), ctrl.updateRequest);
 router.post('/:id/submit', authorize(...REQUESTER_ROLES), ctrl.submitRequest);
 router.post('/:id/cancel', authorize(...REQUESTER_ROLES), validate(cancelRequestSchema), ctrl.cancelRequest);
+router.post(
+  '/:id/reject',
+  authorize(ROLES.AGENT, ROLES.LOGISTICS_PROVIDER),
+  validate(rejectProviderRequestSchema),
+  ctrl.rejectRequestForProvider
+);
 
 module.exports = router;

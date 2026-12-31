@@ -39,7 +39,7 @@ router.get(
 // Provider self-management (LOGISTICS_PROVIDER role only)
 router.post(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   validate(createProviderSchema),
   ctrl.createProvider
 );

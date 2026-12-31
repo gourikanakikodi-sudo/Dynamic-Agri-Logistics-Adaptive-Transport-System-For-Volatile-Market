@@ -108,7 +108,7 @@ pm.test("Correct error message", () => {
   "email": "weak@example.com",
   "phone": "9123456789",
   "password": "weakpass1",
-  "role": "BUYER"
+  "role": "FARMER"
 }
 ```
 

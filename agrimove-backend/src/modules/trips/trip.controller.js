@@ -27,7 +27,7 @@ const updateStatus = asyncHandler(async (req, res) => {
   const { status, workflowStage, notes } = req.body;
   const io = req.app.get('io');
   const trip = await svc.updateTripStatus(
-    req.params.id, status, ctx(req), notes, io, workflowStage
+    req.params.id, status, ctx(req), notes, io, workflowStage, req.body
   );
   res.status(HTTP_STATUS.OK).json(new ApiResponse(
     HTTP_STATUS.OK,
@@ -36,10 +36,4 @@ const updateStatus = asyncHandler(async (req, res) => {
   ));
 });
 
-const confirmDelivery = asyncHandler(async (req, res) => {
-  const io = req.app.get('io');
-  const trip = await svc.confirmDelivery(req.params.id, ctx(req), req.body, io);
-  res.status(HTTP_STATUS.OK).json(new ApiResponse(HTTP_STATUS.OK, 'Delivery confirmed successfully.', { trip }));
-});
-
-module.exports = { createTrip, listTrips, getTripById, updateStatus, confirmDelivery };
+module.exports = { createTrip, listTrips, getTripById, updateStatus };

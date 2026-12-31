@@ -82,7 +82,8 @@ class AppEmptyState extends StatelessWidget {
               label: Text(actionLabel!),
               style: ElevatedButton.styleFrom(
                 backgroundColor: iconColor,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               ),
             ),
           ],
@@ -105,4 +106,3 @@ class AppEmptyState extends StatelessWidget {
     );
   }
 }
-

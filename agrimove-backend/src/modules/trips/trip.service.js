@@ -245,9 +245,18 @@ const createTrip = async (bookingId, driverId, actor, io) => {
 
 /* ─── updateTripStatus ───────────────────────────────────────── */
 
-const updateTripStatus = async (tripId, newStatus, actor, notes, io, workflowStage) => {
+const updateTripStatus = async (tripId, newStatus, actor, notes, io, workflowStage, proof = {}) => {
   const trip = await TripRepo.findById(tripId);
   assertExists(trip, 'Trip');
+
+  if (newStatus === TRIP_STATUS.DELIVERED) {
+    if (actor.role !== ROLES.DRIVER) throw new ApiError(403, 'Only the assigned driver can deliver.');
+    if (trip.status === TRIP_STATUS.DELIVERED) throw new ApiError(409, 'Already delivered.');
+    if (workflowStage !== 'DELIVERED' || !proof.proofUrl || !(proof.deliveredQuantityKg > 0))
+      throw new ApiError(422, 'Delivery requires proof and delivered weight.');
+  } else if (!workflowStage && newStatus !== TRIP_STATUS.CANCELLED) {
+    workflowStage = getDefaultWorkflowStage(newStatus);
+  }
 
   const allowed = TRIP_VALID_TRANSITIONS[trip.status] || [];
   const currentWorkflowStage = trip.workflowStage || getDefaultWorkflowStage(trip.status);
@@ -329,43 +338,6 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io, workflowSta
     updateFields.startedAt = new Date();
   }
 
-  if (newStatus === TRIP_STATUS.DELIVERED && trip.status !== newStatus) {
-    updateFields.deliveredAt = new Date();
-
-    if (notes) {
-      updateFields.deliveryNotes = notes;
-    }
-
-    // Release vehicle.
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [String(trip.vehicleId)]
-    );
-
-    // Release driver and increment completed trips.
-    if (trip.driverId) {
-      await DriverRepo.updateById(String(trip.driverId), {
-        availability: 'AVAILABLE',
-        currentShipmentId: null,
-      });
-
-      await DriverRepo.incrementTotalTrips(String(trip.driverId));
-    }
-
-    // Complete booking.
-    await BookingRepo.updateById(String(trip.bookingId), {
-      status: BOOKING_STATUS.COMPLETED,
-      completedAt: new Date(),
-    });
-
-    // Mark transport request as delivered.
-    await TRRepo.updateById(String(trip.requestId), {
-      status: REQUEST_STATUS.DELIVERED,
-    });
-  }
-
   if (newStatus === TRIP_STATUS.CANCELLED && trip.status !== newStatus) {
     updateFields.cancelledAt = new Date();
 
@@ -390,10 +362,17 @@ const updateTripStatus = async (tripId, newStatus, actor, notes, io, workflowSta
     }
   }
 
-  const updated = Object.keys(updateFields).length > 0
+  const updated = newStatus === TRIP_STATUS.DELIVERED
+    ? await require('./completeDelivery')(trip, actor, proof, notes)
+    : Object.keys(updateFields).length > 0
     ? await TripRepo.updateById(tripId, updateFields)
     : trip;
 
+  AuditLog.log({
+    eventType: AUDIT_EVENTS.TRIP_STATUS_CHANGED, actorId: actor._id, actorRole: actor.role,
+    targetId: tripId, targetModel: 'Trip', ipAddress: actor._ipAddress,
+    description: 'Trip advanced to ' + (workflowStage || newStatus),
+  });
   // Notify farmer about important status changes.
   const statusToFarmer = new Set([
     TRIP_STATUS.ACCEPTED,
@@ -486,7 +465,7 @@ const getTripById = async (tripId, actor) => {
 
       providerMatch =
         Boolean(providerId) &&
-        String(providerId) === String(trip.providerId);
+        String(providerId) === String(trip.providerId?.id ?? trip.providerId);
     }
 
     let driverMatch = false;
@@ -497,7 +476,7 @@ const getTripById = async (tripId, actor) => {
 
       driverMatch =
         Boolean(driverId) &&
-        String(driverId) === String(trip.driverId);
+        String(driverId) === String(trip.driverId?.id ?? trip.driverId);
     }
 
     if (!farmerMatch && !providerMatch && !driverMatch) {
@@ -537,133 +516,15 @@ const listTrips = async (query, actor) => {
     }
   }
 
+  if (opts.driverId === null || opts.providerId === null)
+    return { data: [], pagination: { totalRecords: 0, totalPages: 0, hasNextPage: false } };
   return TripRepo.list(opts);
 };
 
-/* ─── confirmDelivery ────────────────────────────────────────── */
-
-const confirmDelivery = async (tripId, actor, data, io) => {
-  const trip = await TripRepo.findById(tripId);
-  assertExists(trip, 'Trip');
-
-  if (trip.status !== TRIP_STATUS.DELIVERED) {
-    throw new ApiError(
-      HTTP_STATUS.UNPROCESSABLE_ENTITY,
-      `Delivery can only be confirmed after the trip is marked DELIVERED. Current status: ${trip.status}.`
-    );
-  }
-
-  if (
-    trip.deliveryIsConfirmed ||
-    trip.deliveryConfirmation?.isConfirmed
-  ) {
-    throw new ApiError(
-      HTTP_STATUS.CONFLICT,
-      'Delivery has already been confirmed.'
-    );
-  }
-
-  if (!ADMIN_ROLES.includes(actor.role)) {
-    if (
-      ![ROLES.FARMER, ROLES.BUYER, ROLES.AGENT].includes(actor.role) ||
-      String(trip.farmerId) !== String(actor._id)
-    ) {
-      throw new ApiError(
-        HTTP_STATUS.FORBIDDEN,
-        'Only the shipper who raised this request can confirm delivery.'
-      );
-    }
-  }
-
-  const updated = await TripRepo.updateById(tripId, {
-    deliveryConfirmedBy: actor._id,
-    deliveryConfirmedAt: new Date(),
-    deliveryConfirmationNotes: data.notes || '',
-    deliveryProofUrl: data.proofUrl || '',
-    deliveryIsConfirmed: true,
-  });
-
-  AuditLog.log({
-    eventType: AUDIT_EVENTS.SHIPMENT_STATUS_CHANGED,
-    actorId: actor._id,
-    actorRole: actor.role,
-    targetId: tripId,
-    targetModel: 'Trip',
-    description: `Delivery confirmed by farmer ${actor._id} for trip ${tripId}`,
-    ipAddress: actor._ipAddress,
-  });
-
-  // Notify logistics provider.
-  if (trip.providerId) {
-    try {
-      const provider = await ProviderRepo.findById(
-        String(trip.providerId)
-      );
-
-      const providerUserId = provider?.userId;
-
-      if (providerUserId) {
-        const providerUserIdStr =
-          typeof providerUserId === 'object'
-            ? String(providerUserId._id || providerUserId.id)
-            : String(providerUserId);
-
-        if (io) {
-          try {
-            io.to(`user:${providerUserIdStr}`).emit(
-              'delivery:confirmed',
-              {
-                tripId,
-                bookingId: trip.bookingId
-                  ? String(trip.bookingId)
-                  : null,
-                requestId: trip.requestId
-                  ? String(trip.requestId)
-                  : null,
-                confirmedBy: String(actor._id),
-                confirmedAt: new Date(),
-              }
-            );
-          } catch (socketErr) {
-            logger.error(
-              `Socket emit failed for delivery:confirmed: ${socketErr.message}`
-            );
-          }
-        }
-
-        sendPushNotification(providerUserIdStr, {
-          title: 'Delivery Confirmed',
-          body: 'The customer has confirmed delivery.',
-          data: {
-            type: 'delivery:confirmed',
-            tripId: String(tripId),
-            bookingId: trip.bookingId
-              ? String(trip.bookingId)
-              : '',
-            requestId: trip.requestId
-              ? String(trip.requestId)
-              : '',
-          },
-        }).catch((err) => {
-          logger.error(
-            `FCM send failed for delivery:confirmed: ${err.message}`
-          );
-        });
-      }
-    } catch (err) {
-      logger.error(
-        `Delivery confirmation notification failed: ${err.message}`
-      );
-    }
-  }
-
-  return updated;
-};
 
 module.exports = {
   createTrip,
   updateTripStatus,
   getTripById,
   listTrips,
-  confirmDelivery,
 };

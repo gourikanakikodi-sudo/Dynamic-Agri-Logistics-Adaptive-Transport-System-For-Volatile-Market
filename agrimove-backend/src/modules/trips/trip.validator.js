@@ -17,6 +17,8 @@ const createTripSchema = z.object({
 
 const updateTripStatusSchema = z.object({
   status:        z.enum(ALL_TRIP_STATUSES),
+  proofUrl: z.string().trim().max(2048).url().regex(/^https?:\/\//i).optional(),
+  deliveredQuantityKg: z.number().positive().finite().multipleOf(0.001).optional(),
   workflowStage: z.enum(WORKFLOW_STAGES).optional(),
   notes:         z.string().trim().max(500).optional(),
 }).strict();
@@ -25,15 +27,9 @@ const listTripsQuerySchema = zPaginationQuery.extend({
   status: z.enum(ALL_TRIP_STATUSES).optional(),
 });
 
-const confirmDeliverySchema = z.object({
-  notes:    z.string().trim().max(500).optional(),
-  proofUrl: z.string().url('Must be a valid URL').optional(),
-}).strict();
-
 module.exports = {
   createTripSchema,
   updateTripStatusSchema,
   listTripsQuerySchema,
-  confirmDeliverySchema,
   WORKFLOW_STAGES,
 };

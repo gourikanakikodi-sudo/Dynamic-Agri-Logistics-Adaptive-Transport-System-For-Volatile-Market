@@ -2,7 +2,7 @@
 
 const INVOICE_STATUS = Object.freeze({
   DRAFT:    'DRAFT',     // Created but not yet issued
-  ISSUED:   'ISSUED',    // Sent to the farmer/buyer
+  ISSUED:   'ISSUED',    // Sent to the farmer
   PAID:     'PAID',      // Payment confirmed
   OVERDUE:  'OVERDUE',   // Past due date, unpaid
   CANCELLED:'CANCELLED', // Voided

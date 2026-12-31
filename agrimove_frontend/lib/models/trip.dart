@@ -100,8 +100,6 @@ class DeliveryConfirmation {
   final String id;
   final String tripId;
   final String bookingId;
-  final String receiverId;
-  final String? receiverName;
   final double receivedQuantity;
   final String conditionRating; // EXCELLENT | GOOD | ACCEPTABLE | DAMAGED
   final String? issueNotes;
@@ -117,8 +115,6 @@ class DeliveryConfirmation {
     required this.id,
     required this.tripId,
     required this.bookingId,
-    required this.receiverId,
-    this.receiverName,
     required this.receivedQuantity,
     required this.conditionRating,
     this.issueNotes,
@@ -154,18 +150,24 @@ class DeliveryConfirmation {
     final vehicle = json['vehicleId'] is Map<String, dynamic>
         ? json['vehicleId'] as Map<String, dynamic>
         : <String, dynamic>{};
+    final notes = confirmation['notes'] as String?;
+    final receipt = RegExp(
+      r'^Received: ([0-9.]+) kg; condition: (EXCELLENT|GOOD|ACCEPTABLE|DAMAGED)(?:; issue: (.*))?$',
+      dotAll: true,
+    ).firstMatch(notes ?? '');
     return DeliveryConfirmation(
       id: json['confirmationId'] ?? tripIdData ?? '',
       tripId: json['tripId'] ?? tripIdData ?? '',
       bookingId: json['bookingId'] is String
           ? json['bookingId']
           : booking['id'] ?? booking['_id'] ?? '',
-      receiverId: json['receiverId'] ?? confirmation['confirmedBy'] ?? '',
-      receiverName: json['receiverName'],
-      receivedQuantity: (json['receivedQuantity'] as num?)?.toDouble() ??
-          ((request['quantityTonnes'] as num?)?.toDouble() ?? 0) * 1000,
-      conditionRating: json['conditionRating'] ?? 'UNRECORDED',
-      issueNotes: json['issueNotes'] ?? confirmation['notes'],
+      receivedQuantity:
+          (confirmation['deliveredQuantityKg'] as num?)?.toDouble() ??
+              (json['receivedQuantity'] as num?)?.toDouble() ??
+              double.tryParse(receipt?[1] ?? '') ??
+              ((request['quantityTonnes'] as num?)?.toDouble() ?? 0) * 1000,
+      conditionRating: json['conditionRating'] ?? receipt?[2] ?? 'UNRECORDED',
+      issueNotes: json['issueNotes'] ?? (receipt == null ? notes : receipt[3]),
       confirmedAt: json['confirmedAt'] ?? confirmation['confirmedAt'] ?? '',
       cropName: json['cropName'] ?? request['cropName'],
       driverName: json['driverName'] ?? driver['fullName'],
@@ -196,6 +198,10 @@ class TripAssignment {
   final double? totalWeightKg;
   final String? origin;
   final String? destination;
+  final double? deliveredQuantityKg;
+  final String? deliveryProofUrl;
+  final String? deliveryRemarks;
+  final String? deliveryConfirmedAt;
   final List<DeliveryStatusLog> deliveryStatusLogs;
   final DeliveryStatusLog? latestLog;
 
@@ -217,6 +223,10 @@ class TripAssignment {
     this.totalWeightKg,
     this.origin,
     this.destination,
+    this.deliveredQuantityKg,
+    this.deliveryProofUrl,
+    this.deliveryRemarks,
+    this.deliveryConfirmedAt,
     this.deliveryStatusLogs = const [],
     this.latestLog,
   });
@@ -245,6 +255,9 @@ class TripAssignment {
         : <String, dynamic>{};
     final destinationData = request['destination'] is Map<String, dynamic>
         ? request['destination'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final delivery = json['deliveryConfirmation'] is Map<String, dynamic>
+        ? json['deliveryConfirmation'] as Map<String, dynamic>
         : <String, dynamic>{};
 
     final logsRaw = json['deliveryStatusLogs'] as List?;
@@ -299,6 +312,15 @@ class TripAssignment {
       destination: booking['destination'] ??
           destinationData['address'] ??
           json['destination'],
+      deliveredQuantityKg:
+          (delivery['deliveredQuantityKg'] as num?)?.toDouble() ??
+              (json['deliveredQuantityKg'] as num?)?.toDouble(),
+      deliveryProofUrl: delivery['proofUrl'] as String? ??
+          json['deliveryProofUrl'] as String?,
+      deliveryRemarks:
+          delivery['notes'] as String? ?? json['deliveryNotes'] as String?,
+      deliveryConfirmedAt:
+          delivery['confirmedAt'] as String? ?? json['deliveredAt'] as String?,
       deliveryStatusLogs: logsList,
       latestLog: latest,
     );

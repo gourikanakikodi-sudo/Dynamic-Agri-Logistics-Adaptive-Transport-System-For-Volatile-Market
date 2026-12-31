@@ -5,6 +5,8 @@ const svc = require('./transportRequest.service');
 const asyncHandler = require('../../utils/asyncHandler');
 const ApiResponse = require('../../utils/ApiResponse');
 const { HTTP_STATUS } = require('../../constants/httpStatus.constants');
+const { resolveLocation: resolveLocationService } = require('../../services/locationService');
+const ApiError = require('../../utils/ApiError');
 
 const ctx = (req) => ({
   _id: req.user._id,
@@ -40,6 +42,18 @@ const getTransportQuote = asyncHandler(async (req, res) => {
       'Transport fare calculated successfully.',
       { quote }
     )
+  );
+});
+
+const resolveLocation = asyncHandler(async (req, res) => {
+  let location;
+  try {
+    location = await resolveLocationService({ address: req.body.address });
+  } catch (error) {
+    throw new ApiError(HTTP_STATUS.UNPROCESSABLE_ENTITY, error.message);
+  }
+  res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, 'Location coordinates resolved.', { location })
   );
 });
 
@@ -110,7 +124,7 @@ const cancelRequest = asyncHandler(async (req, res) => {
   const request = await svc.cancelRequest(
     req.params.id,
     req.user._id,
-    req.body.reason
+    req.body?.reason
   );
 
   res.status(HTTP_STATUS.OK).json(
@@ -122,12 +136,33 @@ const cancelRequest = asyncHandler(async (req, res) => {
   );
 });
 
+const rejectRequestForProvider = asyncHandler(async (req, res) => {
+  const decision = await svc.rejectRequestForProvider(
+    req.params.id,
+    ctx(req),
+    req.body.reason
+  );
+  res.status(HTTP_STATUS.CREATED).json(
+    new ApiResponse(HTTP_STATUS.CREATED, 'Request declined for this provider.', { decision })
+  );
+});
+
+const listProviderRejections = asyncHandler(async (req, res) => {
+  const rejections = await svc.listProviderRejections(ctx(req));
+  res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, 'Provider rejection history fetched.', { rejections })
+  );
+});
+
 module.exports = {
   createRequest,
   getTransportQuote,
+  resolveLocation,
   submitRequest,
   listRequests,
   getRequestById,
   updateRequest,
-  cancelRequest
+  cancelRequest,
+  rejectRequestForProvider,
+  listProviderRejections,
 };

@@ -33,7 +33,7 @@ router.get(
 // POST /vehicles
 router.post(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   validate(createVehicleSchema),
   ctrl.createVehicle
 );
@@ -41,7 +41,7 @@ router.post(
 // GET /vehicles
 router.get(
   '/',
-  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.FARMER, ROLES.BUYER, ROLES.AGENT),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.FARMER, ROLES.AGENT),
   validate(listVehiclesQuerySchema, 'query'),
   ctrl.listVehicles
 );
@@ -91,7 +91,7 @@ router.delete(
 // POST /vehicles/:vehicleId/assign-driver/:driverId
 router.post(
   '/:vehicleId/assign-driver/:driverId',
-  authorize(ROLES.LOGISTICS_PROVIDER),
+  authorize(ROLES.LOGISTICS_PROVIDER, ROLES.AGENT),
   ctrl.assignDriver
 );
 

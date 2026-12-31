@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/widgets.dart';
 import 'register_screen.dart';
@@ -14,10 +15,11 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _phoneController = TextEditingController(text: '+919000000002');
-  final _passwordController = TextEditingController(text: 'Password123!');
+  final _phoneController = TextEditingController();
+  final _passwordController = TextEditingController();
   bool _obscurePassword = true;
-  String _activeDemoRole = 'FARMER';
+  String? _activeDemoRole;
+  bool _submitting = false;
 
   final List<_DemoAccount> _demoAccounts = const [
     _DemoAccount(
@@ -42,13 +44,6 @@ class _LoginScreenState extends State<LoginScreen> {
       subtitle: 'Suresh Kumar',
     ),
     _DemoAccount(
-      roleName: 'RECEIVER',
-      label: 'Receiver',
-      phone: '+919000000005',
-      icon: Icons.warehouse_rounded,
-      subtitle: 'BLR Produce Hub',
-    ),
-    _DemoAccount(
       roleName: 'ADMIN',
       label: 'Admin',
       phone: '+919000000001',
@@ -64,7 +59,19 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _selectDemoAccount(_DemoAccount demo) {
+  Future<void> _selectDemoAccount(_DemoAccount demo) async {
+    final hasManualCredentials = _activeDemoRole == null &&
+        (_phoneController.text.trim().isNotEmpty ||
+            _passwordController.text.isNotEmpty);
+    if (hasManualCredentials) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Clear your entered credentials before choosing a demo account.'),
+        ),
+      );
+      return;
+    }
     setState(() {
       _activeDemoRole = demo.roleName;
       _phoneController.text = demo.phone;
@@ -73,7 +80,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _handleLogin() async {
-    if (_formKey.currentState!.validate()) {
+    if (_submitting || !_formKey.currentState!.validate()) return;
+    setState(() => _submitting = true);
+    try {
       FocusScope.of(context).unfocus();
       final auth = Provider.of<AuthService>(context, listen: false);
       final success = await auth.login(
@@ -100,6 +109,163 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _showPasswordRecovery() async {
+    final emailController = TextEditingController();
+    final otpController = TextEditingController();
+    final passwordController = TextEditingController();
+    final confirmController = TextEditingController();
+    var codeRequested = false;
+    var submitting = false;
+    String? error;
+    String? notice;
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: const Text('Reset password'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration:
+                        const InputDecoration(labelText: 'Email address'),
+                  ),
+                  if (codeRequested) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: otpController,
+                      keyboardType: TextInputType.number,
+                      decoration:
+                          const InputDecoration(labelText: 'Reset code'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passwordController,
+                      obscureText: true,
+                      decoration:
+                          const InputDecoration(labelText: 'New password'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: confirmController,
+                      obscureText: true,
+                      decoration:
+                          const InputDecoration(labelText: 'Confirm password'),
+                    ),
+                  ],
+                  if (notice != null) ...[
+                    const SizedBox(height: 12),
+                    Text(notice!,
+                        style: const TextStyle(color: AppColors.textMuted)),
+                  ],
+                  if (error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(error!,
+                        style: const TextStyle(color: AppColors.errorRed)),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed:
+                    submitting ? null : () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        final email = emailController.text.trim();
+                        if (email.isEmpty || !email.contains('@')) {
+                          setDialogState(
+                              () => error = 'Enter a valid email address.');
+                          return;
+                        }
+                        if (codeRequested &&
+                            (otpController.text.trim().isEmpty ||
+                                passwordController.text.isEmpty ||
+                                confirmController.text.isEmpty)) {
+                          setDialogState(() => error =
+                              'Enter the code and both password fields.');
+                          return;
+                        }
+                        if (codeRequested &&
+                            passwordController.text != confirmController.text) {
+                          setDialogState(
+                              () => error = 'Passwords do not match.');
+                          return;
+                        }
+
+                        setDialogState(() {
+                          submitting = true;
+                          error = null;
+                        });
+                        try {
+                          if (!codeRequested) {
+                            await ApiService.submit(null,
+                                '/auth/forgot-password', {'email': email});
+                            if (dialogContext.mounted) {
+                              setDialogState(() {
+                                codeRequested = true;
+                                notice =
+                                    'If a verified account exists, a reset code was sent to this email.';
+                              });
+                            }
+                          } else {
+                            await ApiService.submit(
+                                null, '/auth/reset-password', {
+                              'email': email,
+                              'otp': otpController.text.trim(),
+                              'newPassword': passwordController.text,
+                              'confirmPassword': confirmController.text,
+                            });
+                            if (dialogContext.mounted)
+                              Navigator.pop(dialogContext);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                    content: Text(
+                                        'Password reset. Sign in with your new password.')),
+                              );
+                            }
+                          }
+                        } catch (e) {
+                          if (dialogContext.mounted) {
+                            setDialogState(() => error =
+                                e.toString().replaceFirst('Exception: ', ''));
+                          }
+                        } finally {
+                          if (dialogContext.mounted)
+                            setDialogState(() => submitting = false);
+                        }
+                      },
+                child: Text(submitting
+                    ? 'Please wait…'
+                    : codeRequested
+                        ? 'Reset password'
+                        : 'Send code'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      emailController.dispose();
+      otpController.dispose();
+      passwordController.dispose();
+      confirmController.dispose();
     }
   }
 
@@ -107,307 +273,218 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final auth = Provider.of<AuthService>(context);
 
-    return Scaffold(
-      backgroundColor: AppColors.backgroundLight,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            child: MaxContentWidth(
-              maxWidth: 480,
-              padding: EdgeInsets.zero,
-              child: Container(
-                padding: const EdgeInsets.all(28.0),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceWhite,
-                  borderRadius: BorderRadius.circular(AppDimensions.radiusXl),
-                  border: Border.all(color: AppColors.borderLight),
-                  boxShadow: AppShadows.elevatedShadow,
-                ),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Modern Brand Identity Header
-                      Center(
-                        child: Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryGreen,
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.primaryGreen
-                                    .withValues(alpha: 0.3),
-                                blurRadius: 16,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.agriculture_rounded,
-                            size: 44,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      const Center(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Agri',
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.primaryGreen,
-                                letterSpacing: -0.5,
-                              ),
-                            ),
-                            Text(
-                              'Move',
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.textDark,
-                                letterSpacing: -0.5,
-                              ),
-                            ),
-                            SizedBox(width: 8),
-                            StatusBadge(
-                              status: 'AVAILABLE',
-                              customLabel: 'Logistics',
-                              customColor: AppColors.secondaryGreen,
-                              size: StatusBadgeSize.small,
-                              showIcon: false,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Smart Agricultural Transport & Supply Chain',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.textMuted,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 28),
+    return AccountLayout(
+      form: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Demo account selector
+            const Text('One-Tap Demo Credentials',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+            const SizedBox(height: 10),
+            LayoutBuilder(builder: (context, box) {
+              const gap = 8.0;
+              final columns = box.maxWidth < 280 ||
+                      MediaQuery.textScalerOf(context).scale(13) > 16
+                  ? 2
+                  : 4;
+              return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: _demoAccounts.map((demo) {
+                    final selected = _activeDemoRole == demo.roleName;
+                    return SizedBox(
+                        width: (box.maxWidth - gap * (columns - 1)) / columns,
+                        child: Tooltip(
+                            message: demo.subtitle,
+                            child: Semantics(
+                                selected: selected,
+                                child: OutlinedButton(
+                                    onPressed: auth.isLoading
+                                        ? null
+                                        : () => _selectDemoAccount(demo),
+                                    style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 12, horizontal: 3),
+                                        side: BorderSide(
+                                            color: selected
+                                                ? AppColors.secondaryGreen
+                                                : AppColors.borderLight,
+                                            width: selected ? 1.5 : 1),
+                                        backgroundColor: selected
+                                            ? AppColors.lightGreen
+                                            : AppColors.surfaceWhite),
+                                    child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(demo.icon,
+                                              size: 24,
+                                              color: AppColors.primaryGreen),
+                                          const SizedBox(height: 6),
+                                          Text(demo.label,
+                                              style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: selected
+                                                      ? AppColors.primaryGreen
+                                                      : AppColors.textBody))
+                                        ])))));
+                  }).toList());
+            }),
+            const SizedBox(height: 24),
+            // Inline Error Banner
+            if (auth.errorMessage != null) ...[
+              AppErrorState(
+                isCompact: true,
+                message: auth.errorMessage!,
+              ),
+              const SizedBox(height: 16),
+            ],
 
-                      // Quick Demo Account Pill Selector
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.backgroundLight,
-                          borderRadius:
-                              BorderRadius.circular(AppDimensions.radiusMd),
-                          border: Border.all(color: AppColors.borderLight),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Row(
-                              children: [
-                                Icon(Icons.bolt_rounded,
-                                    size: 16, color: AppColors.warningAmber),
-                                SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    'One-Tap Demo Credentials',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppColors.textDark,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: _demoAccounts.map((demo) {
-                                final isSelected =
-                                    _activeDemoRole == demo.roleName;
-                                return ChoiceChip(
-                                  avatar: Icon(
-                                    demo.icon,
-                                    size: 14,
-                                    color: isSelected
-                                        ? Colors.white
-                                        : AppColors.primaryGreen,
-                                  ),
-                                  label: Text(demo.label),
-                                  labelStyle: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: isSelected
-                                        ? FontWeight.bold
-                                        : FontWeight.w500,
-                                    color: isSelected
-                                        ? Colors.white
-                                        : AppColors.textDark,
-                                  ),
-                                  selected: isSelected,
-                                  selectedColor: AppColors.primaryGreen,
-                                  backgroundColor: AppColors.surfaceWhite,
-                                  side: BorderSide(
-                                    color: isSelected
-                                        ? AppColors.primaryGreen
-                                        : AppColors.borderLight,
-                                  ),
-                                  onSelected: (val) {
-                                    if (val) _selectDemoAccount(demo);
-                                  },
-                                );
-                              }).toList(),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 20),
+            // Phone Input
+            TextFormField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Mobile Phone Number',
+                hintText: 'e.g. 9876543210',
+                prefixIcon: Icon(Icons.phone_iphone_rounded,
+                    color: AppColors.primaryGreen),
+                helperText: 'Indian format (+91XXXXXXXXXX or 10 digits)',
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please enter phone number';
+                }
+                final normalized = ApiService.normalizePhone(value);
+                if (!RegExp(r'^\+91[6-9]\d{9}$').hasMatch(normalized)) {
+                  return 'Enter a valid 10-digit phone number';
+                }
+                return null;
+              },
+              onChanged: (_) {
+                if (_activeDemoRole != null) {
+                  setState(() => _activeDemoRole = null);
+                }
+              },
+            ),
+            const SizedBox(height: 16),
 
-                      // Inline Error Banner
-                      if (auth.errorMessage != null) ...[
-                        AppErrorState(
-                          isCompact: true,
-                          message: auth.errorMessage!,
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-
-                      // Phone Input
-                      TextFormField(
-                        controller: _phoneController,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Mobile Phone Number',
-                          hintText: 'e.g. 9876543210',
-                          prefixIcon: Icon(Icons.phone_iphone_rounded,
-                              color: AppColors.primaryGreen),
-                          helperText:
-                              'Indian format (+91XXXXXXXXXX or 10 digits)',
-                        ),
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Please enter phone number';
-                          }
-                          final digits = value.replaceAll(RegExp(r'\D'), '');
-                          if (digits.length < 10) {
-                            return 'Enter a valid 10-digit phone number';
-                          }
-                          return null;
-                        },
-                      ),
-                      const SizedBox(height: 16),
-
-                      // Password Input
-                      TextFormField(
-                        controller: _passwordController,
-                        obscureText: _obscurePassword,
-                        decoration: InputDecoration(
-                          labelText: 'Account Password',
-                          prefixIcon: const Icon(Icons.lock_outline_rounded,
-                              color: AppColors.primaryGreen),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscurePassword
-                                  ? Icons.visibility_off_rounded
-                                  : Icons.visibility_rounded,
-                              color: AppColors.textMuted,
-                              size: 20,
-                            ),
-                            onPressed: () {
-                              setState(() {
-                                _obscurePassword = !_obscurePassword;
-                              });
-                            },
-                          ),
-                        ),
-                        validator: (value) {
-                          if (value == null || value.isEmpty) {
-                            return 'Please enter password';
-                          }
-                          return null;
-                        },
-                      ),
-                      const SizedBox(height: 24),
-
-                      // Submit Button
-                      ElevatedButton(
-                        onPressed: auth.isLoading ? null : _handleLogin,
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size.fromHeight(50),
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(AppDimensions.radiusMd),
-                          ),
-                        ),
-                        child: auth.isLoading
-                            ? const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      color: Colors.white,
-                                      strokeWidth: 2.2,
-                                    ),
-                                  ),
-                                  SizedBox(width: 12),
-                                  Text('Authenticating...'),
-                                ],
-                              )
-                            : const Text('Sign In to AgriMove'),
-                      ),
-                      const SizedBox(height: 20),
-
-                      // Register Navigation Link
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          const Text(
-                            "Don't have an account? ",
-                            style: TextStyle(
-                                color: AppColors.textMuted, fontSize: 13),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                    builder: (_) => const RegisterScreen()),
-                              );
-                            },
-                            style: TextButton.styleFrom(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            child: const Text(
-                              'Register Here',
-                              style: TextStyle(
-                                color: AppColors.primaryGreen,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+            // Password Input
+            TextFormField(
+              controller: _passwordController,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: 'Account Password',
+                prefixIcon: const Icon(Icons.lock_outline_rounded,
+                    color: AppColors.primaryGreen),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_off_rounded
+                        : Icons.visibility_rounded,
+                    color: AppColors.textMuted,
+                    size: 20,
                   ),
+                  onPressed: () {
+                    setState(() {
+                      _obscurePassword = !_obscurePassword;
+                    });
+                  },
                 ),
               ),
+              validator: (value) {
+                if (value == null || value.isEmpty) {
+                  return 'Please enter password';
+                }
+                return null;
+              },
+              onChanged: (_) {
+                if (_activeDemoRole != null) {
+                  setState(() => _activeDemoRole = null);
+                }
+              },
             ),
-          ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: _submitting ? null : _showPasswordRecovery,
+                child: const Text('Forgot password?'),
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // Submit Button
+            ElevatedButton(
+              onPressed: auth.isLoading || _submitting ? null : _handleLogin,
+              style: ElevatedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(54),
+                  backgroundColor: AppColors.primaryGreen),
+              child: auth.isLoading
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2.2,
+                          ),
+                        ),
+                        SizedBox(width: 12),
+                        Text('Authenticating...'),
+                      ],
+                    )
+                  : const Text('Sign In to AgriMove'),
+            ),
+            const SizedBox(height: 20),
+
+            // Register Navigation Link
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text(
+                  "Don't have an account? ",
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                ),
+                TextButton(
+                  onPressed: auth.isLoading
+                      ? null
+                      : () async {
+                          final registeredPhone = await Navigator.push<String>(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const RegisterScreen()),
+                          );
+                          if (!mounted || registeredPhone == null) return;
+                          if (_phoneController.text.trim().isEmpty &&
+                              _passwordController.text.isEmpty) {
+                            setState(() {
+                              _activeDemoRole = null;
+                              _phoneController.text = registeredPhone;
+                            });
+                          }
+                        },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text(
+                    'Register Here',
+                    style: TextStyle(
+                      color: AppColors.primaryGreen,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

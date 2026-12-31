@@ -2,14 +2,11 @@
 
 const BookingRepo = require('../../db/repositories/booking.repository');
 const TRRepo = require('../../db/repositories/transport_request.repository');
-const VehicleRepo = require('../../db/repositories/vehicle.repository');
 const ProviderRepo = require('../../db/repositories/provider.repository');
 const { pgPool } = require('../../config/postgres');
 const ApiError = require('../../utils/ApiError');
 const { HTTP_STATUS } = require('../../constants/httpStatus.constants');
 const { assertExists } = require('../../utils/ownershipCheck');
-const AuditLog = require('../auditlog/auditlog.service');
-const { AUDIT_EVENTS } = require('../../constants/auditEvents.constants');
 const {
   BOOKING_STATUS,
   BOOKING_VALID_TRANSITIONS,
@@ -30,144 +27,12 @@ const findAgentProvider = async (userId) => {
 
 // ─── createBooking ────────────────────────────────────────────────────────────
 
-const createBooking = async (farmerId, data, actor) => {
-  const {
-    requestId,
-    vehicleId,
-    matchingMode = 'MULTIFACTOR',
-  } = data;
-
-  const [request, vehicle] = await Promise.all([
-    TRRepo.findById(requestId),
-    VehicleRepo.findById(vehicleId, { withProvider: true }),
-  ]);
-
-  assertExists(request, 'Transport request');
-  assertExists(vehicle, 'Vehicle');
-
-  if (String(request.requesterId) !== String(farmerId)) {
-    throw new ApiError(
-      HTTP_STATUS.FORBIDDEN,
-      'Access denied. This is not your request.'
-    );
-  }
-
-  const acceptableStatuses = [
-    REQUEST_STATUS.OPEN,
-    REQUEST_STATUS.MATCHED,
-  ];
-
-  if (!acceptableStatuses.includes(request.status)) {
-    throw new ApiError(
-      HTTP_STATUS.UNPROCESSABLE_ENTITY,
-      `Booking can only be created for OPEN or MATCHED requests. Current status: ${request.status}.`
-    );
-  }
-
-  const rawProviderId =
-    typeof vehicle.providerId === 'object'
-      ? (vehicle.providerId._id || vehicle.providerId.id)
-      : vehicle.providerId;
-
-  const providerId = String(rawProviderId);
-
-  const provider = await ProviderRepo.findById(providerId);
-  assertExists(provider, 'Logistics provider');
-
-  if (
-    provider.verificationStatus !== 'VERIFIED' ||
-    !provider.isActive
-  ) {
-    throw new ApiError(
-      HTTP_STATUS.UNPROCESSABLE_ENTITY,
-      'Selected provider is not currently verified or active.'
-    );
-  }
-
-  const { rows: reservedRows } = await pgPool.query(
-    `UPDATE vehicles
-     SET status = 'ASSIGNED', updated_at = NOW()
-     WHERE id = $1
-       AND status = 'AVAILABLE'
-       AND is_deleted = FALSE
-     RETURNING id`,
-    [vehicleId]
+const createBooking = async () => {
+  throw new ApiError(
+    HTTP_STATUS.CONFLICT,
+    'Direct booking is disabled. A booking is created when the Farmer accepts a quotation.'
   );
-
-  if (reservedRows.length === 0) {
-    throw new ApiError(
-      HTTP_STATUS.CONFLICT,
-      'Vehicle is no longer available. Please select another vehicle.'
-    );
-  }
-
-  const existing = await BookingRepo.existsByRequestId(requestId);
-
-  if (existing) {
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [vehicleId]
-    );
-
-    throw new ApiError(
-      HTTP_STATUS.CONFLICT,
-      'A booking already exists for this transport request.'
-    );
-  }
-
-  try {
-    const matchResult = (request.matchingResults || []).find(
-      (result) => String(result.vehicleId) === String(vehicleId)
-    );
-
-    const booking = await BookingRepo.create({
-      requestId,
-      farmerId,
-      vehicleId,
-      providerId,
-      matchingScore: matchResult?.overallScore ?? null,
-      scoreBreakdown: matchResult?.scoreBreakdown ?? {},
-      matchingMode,
-      estimatedCost: matchResult?.estimatedCost ?? null,
-      status: BOOKING_STATUS.PENDING,
-    });
-
-    await TRRepo.updateById(requestId, {
-      status: REQUEST_STATUS.BOOKED,
-      bookingId: booking._id,
-    });
-
-    AuditLog.log({
-      eventType: AUDIT_EVENTS.BOOKING_CONFIRMED,
-      actorId: actor._id,
-      actorRole: actor.role,
-      targetId: booking._id,
-      targetModel: 'Booking',
-      description: `Booking created by ${actor.email} for request ${requestId} with vehicle ${vehicle.registrationNumber}`,
-      metadata: {
-        vehicleId,
-        providerId: String(providerId),
-        matchingMode,
-      },
-      ipAddress: actor._ipAddress,
-    });
-
-    return booking;
-  } catch (err) {
-    await pgPool.query(
-      `UPDATE vehicles
-       SET status = 'AVAILABLE', updated_at = NOW()
-       WHERE id = $1`,
-      [vehicleId]
-    );
-
-    throw err;
-  }
 };
-
-// ─── updateBookingStatus ──────────────────────────────────────────────────────
 
 const updateBookingStatus = async (
   bookingId,
@@ -236,6 +101,8 @@ const updateBookingStatus = async (
     }
   }
 
+  if (booking.tripId && newStatus === BOOKING_STATUS.CANCELLED)
+    throw new ApiError(409, 'Cannot cancel a dispatched booking.');
   const allowed = BOOKING_VALID_TRANSITIONS[booking.status] || [];
 
   if (!allowed.includes(newStatus)) {
@@ -279,10 +146,13 @@ const updateBookingStatus = async (
       [booking.vehicleId]
     );
 
-    await TRRepo.updateById(booking.requestId, {
-      status: REQUEST_STATUS.OPEN,
-      bookingId: null,
-    });
+    const farmerIdStr = typeof booking.farmerId === 'object'
+      ? String(booking.farmerId._id || booking.farmerId.id)
+      : String(booking.farmerId);
+    const cancelledByFarmer = String(actorId) === farmerIdStr;
+    await TRRepo.updateById(booking.requestId, cancelledByFarmer
+      ? { status: REQUEST_STATUS.CANCELLED, cancellationReason: reason || 'Cancelled by farmer', bookingId: null }
+      : { status: REQUEST_STATUS.OPEN, bookingId: null });
   }
 
   const updated = await BookingRepo.updateById(

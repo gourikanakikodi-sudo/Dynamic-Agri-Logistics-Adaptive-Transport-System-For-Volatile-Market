@@ -40,6 +40,7 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<bool> login(String phone, String password) async {
+    if (_isLoading) return false;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -73,6 +74,7 @@ class AuthService extends ChangeNotifier {
     required String password,
     required UserRole role,
   }) async {
+    if (_isLoading) return false;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
